@@ -37,7 +37,8 @@ You already know Java, TypeScript, Python and C++. Go is a small language, so yo
 4. Later, around Arc 2, read *100 Go Mistakes and How to Avoid Them*, a chapter at a time. That's
    where your Go gets deep.
 
-Claude in **tutor mode** is fair game for the drills. It must not write them for you.
+Claude may write the drills with you, but it explains each one. Use **tutor mode** for the
+concepts underneath them.
 
 ### 0.3 Look at the physics offline (1–2 evenings, and it's fun)
 No Kubernetes yet. Before building a pipeline, understand the data.
@@ -87,11 +88,10 @@ fine. A complete Arc 1 with good write-ups beats a half-finished Arc 2.
 8. Commit with a message like `T02: done, 0 lost / 0 harmful dups over 50 kills`.
 
 ### When you're stuck
-- 0–45 minutes: you on your own, using docs, `kubectl describe`, events, logs and metrics.
-- After 45 minutes: ask Claude for **one rung** of the hint ladder (CLAUDE.md), then go back to work.
-- Stuck for more than 2 days on the same thing: write up the partial state in the journal, take
-  the root cause from Claude, and **then rebuild the failure from scratch yourself** to make sure
-  you understand it.
+- Write your hypothesis down first (one line), then work it with Claude. It runs and explains
+  diagnostics with you (`kubectl describe`, events, logs, metrics).
+- Once the root cause is known, make sure you can explain the mechanism without notes. If you
+  can't, ask Claude for tutor mode on it.
 
 ---
 

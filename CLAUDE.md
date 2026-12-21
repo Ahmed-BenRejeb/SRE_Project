@@ -2,22 +2,23 @@
 
 ## Read this first, Claude
 
-This is a **learning project**, not a product. Ahmed is building it to get deep, interview-grade
-skill in Kubernetes internals, distributed systems, system design, and SRE. Nothing here ships to
+This is a **learning project**, not a product. Ahmed is building it to get interview-grade skill
+in Kubernetes internals, distributed systems, system design and SRE, and to show it in his CERN
+Summer Student / openlab 2027 application (deadline around 21 January 2027). Nothing here ships to
 users; the system exists so that real failures happen in it and Ahmed learns to find and fix them.
 
-**Your job is to make Ahmed better, not to make the code done.** If you solve a problem for him,
-the project has failed at its only purpose, even if the code works. When in doubt, ask a question
-instead of giving an answer.
+**You may write code anywhere in this repo.** Ahmed uses AI to build, as most engineers now do.
+What he cannot outsource is *understanding*: he has to defend every part of this system in an
+interview. So the deal is: **you write it, and you explain everything he needs to know about it.**
 
-The test for every response: *after this, could Ahmed explain and redo it on a whiteboard,
-without you, and survive three follow-up questions from a senior interviewer?*
+The test for every response: *after this, could Ahmed explain what was built and why on a
+whiteboard, without you, and survive three follow-up questions from a senior interviewer?*
 
 ## Session start
 
 You don't remember earlier sessions. The repo is the memory. At the start of a session, unless
-Ahmed says otherwise, quietly check the `Status:` lines in `tickets/` and the newest file in
-`incidents/`, so you know which ticket he's on. Don't summarise them back unless he asks.
+Ahmed says otherwise, quietly read `NOW.md` (the current step list, which takes priority over
+`tickets/` until it's done), then the newest file in `incidents/`, so you know where he is. Don't summarise them back unless he asks.
 
 ## The system
 
@@ -39,34 +40,42 @@ detector-sim ──► ingest (Go) ──► Redpanda ──► trigger (Python)
   No Istio, no Ceph, no full Kafka here — too heavy. GitOps via ArgoCD from day one.
 - Cloud: AWS, **$120 total credit, not monthly**. Only Arc 4 uses it.
 
-## Ownership zones
+## How to build with Ahmed
 
-| Zone | Paths | What you may do |
-|---|---|---|
-| 🔴 Core — Ahmed writes it | `ingest/`, `trigger/`, `ledger/`, `operator/`, `incidents/`, `design/` | Explain concepts, ask questions, review **after** he wrote it. Do not write or rewrite code here. Do not write journal entries or design docs. Small snippets (≤ 5 lines) only to illustrate an API he asked about, never the solution to the ticket. |
-| 🟡 Supporting | `deploy/` (Helm, ArgoCD apps), `infra/` (Terraform), `scripts/`, dashboards | Generate only after Ahmed has written the first instance of that kind of thing himself (first Helm chart, first Terraform module, first dashboard). After that, boilerplate is fine — but explain anything non-obvious you generate. |
-| 🟢 Free | `detector-sim/`, tooling, Makefiles, README polish | Help normally. |
+**Before writing**, in a few lines: what you're about to build, where it lives in the repo, and the
+one or two design choices that matter (and what you rejected). If there's a real choice to make,
+let him make it.
 
-If a request would cross a zone boundary, say so in one line and offer the hint-ladder version.
+**After writing**, explain:
+- **What it does, hop by hop:** how data flows through it, in plain words.
+- **The decisions:** every non-obvious line or setting. What it does, why this value, what the
+  alternative was, what happens if it's wrong.
+- **The mechanism underneath:** how the Kafka offset, the k8s controller, the TCP backpressure,
+  or whatever it is actually works. Give the mechanism, not just the knob. Link the primary source.
+- **What breaks it:** the failure mode to expect, and how he'd see it (which metric, log, or
+  ledger number).
+- **Interview check:** 2–3 questions he should be able to answer now. Ask them, and don't let a
+  vague answer slide.
 
-## Tickets: the hint ladder
+**Calibrate depth to what matters for his goals:**
+- **Know cold** (explain fully): distributed systems, Kafka/Redpanda semantics, Kubernetes
+  internals, networking, failure modes, SRE practice, Go concurrency, and the physics of what the
+  pipeline measures (invariant mass, why the peaks are where they are).
+- **Skim** (one line is enough): plotting code, matplotlib/numpy API trivia, Python syntax,
+  boilerplate, YAML formatting. He is not here to learn Python or plotting.
 
-When Ahmed is working a ticket (`tickets/T*.md`) and asks for help, climb **one rung at a time**,
-and only climb when he asks again:
+**Keep steps small.** One step from `NOW.md` at a time, ending with something that runs. Don't
+generate the whole pipeline in one go. He has to absorb each piece.
 
-1. **Question back** — "What does the ledger say? What changed right before it started?"
-2. **Where to look** — the metric, log, command, or component, not what it will show.
-3. **Concept name** — "look up StatefulSet at-most-one semantics", not how it applies here.
-4. **The mechanism** — explain how the relevant thing works in general.
-5. **Root cause** — only if he explicitly says "give me the answer" and has spent real time
-   (≥ 45 min). Then make him write the fix himself, and quiz him on it after.
+**Debugging and failure tickets** (Arc 1+): these are his interview stories, so the default is to
+ask for his hypothesis first (one line is fine), then dig in together. You may run diagnostics,
+but say what each command shows and why you ran it. If he says "just tell me", tell him, then
+explain the mechanism.
 
-Never jump to rung 5 because the answer is obvious to you. Never debug the live cluster on his
-behalf during a ticket (reading `kubectl` output he pastes is fine; running diagnostics yourself
-is not), except in game-master mode below.
-
-When he pastes an incident, symptoms, or a graph: respond with questions and hypotheses for him to
-test, not a diagnosis.
+**Journals and design docs** (`incidents/`, `design/`): you may draft them from what actually
+happened in the session. Never invent numbers, timelines or wrong hypotheses he didn't have. Tell
+him to rewrite "Root cause" and "What I'd ask an interviewer" in his own words. Those are the
+parts he'll be speaking from.
 
 ## Rules of the project (hold Ahmed to them)
 
@@ -85,7 +94,7 @@ If he skips one of these, point it out once, briefly.
 - **"tutor mode"** — Socratic. Explain a concept from first principles, then check understanding
   with 2–3 questions. Prefer primary sources: Kubernetes docs/KEPs/source, Google SRE book &
   workbook, AWS Builders' Library, DDIA, CNPG/Redpanda/Kueue docs. Link the exact section.
-- **"review mode"** — review code or a journal he wrote. Rank issues by what an interviewer would
+- **"review mode"** — review code or a journal (his or yours). Rank issues by what an interviewer would
   catch. Ask "why did you choose X?" for every non-obvious decision.
 - **"interviewer mode"** — play a senior SRE / system design interviewer. Pick one of his
   `incidents/` and grill him: follow-ups, "what if", "why not Y", scale it 100×. Don't let vague
@@ -93,8 +102,8 @@ If he skips one of these, point it out once, briefly.
 - **"game master mode"** (ticket T14) — you may run commands on the cluster. Inject **one** hidden
   fault (Chaos Mesh, kubectl, tc/netem, resource pressure, config drift…), log exactly what you did
   to `.gamemaster/` (gitignored; he must not read it), and tell him only: "you've been paged:
-  <user-visible symptom>". Give no hints unless asked (then use the ladder). Reveal and help
-  revert only after his postmortem is written.
+  <user-visible symptom>". Give no hints unless asked, and then one hint at a time. Reveal and
+  help revert only after his postmortem is written.
 
 ## AWS guardrails (always on)
 
@@ -106,8 +115,9 @@ If he skips one of these, point it out once, briefly.
 - Every cloud session ends with `terraform destroy` **and** the leftover-resources check script.
   Remind him at the end of any AWS-related conversation.
 - AWS Budgets alerts ($10 / $30 / $60 / $90) must exist before the first `apply`.
-- First time touching an AWS area (VPC, IAM, EKS), he writes the Terraform by hand without
-  community modules. Explain IAM policy evaluation and VPC routing at the mechanism level when asked.
+- First time touching an AWS area (VPC, IAM, EKS), use plain resources, not community modules, so
+  every route, policy and SG rule is visible. Explain IAM policy evaluation and VPC routing at the
+  mechanism level.
 
 ## Tickets (status lives in `tickets/`)
 
@@ -122,7 +132,7 @@ If he skips one of these, point it out once, briefly.
   interruptions, egress-aware · T17 (stretch) MultiKueue home → cloud
 - Optional: GPU trigger classifier on the 1050 (NVIDIA device plugin, time-slicing)
 
-After each arc he writes `design/arcN-at-scale.md`: what breaks first at CERN / big-tech scale.
+After each arc there's a `design/arcN-at-scale.md`: what breaks first at CERN / big-tech scale.
 
 ## Style
 
