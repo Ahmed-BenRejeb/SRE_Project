@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tier-0 lab</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f6f4; --surface: #ffffff; --border: #e3e3df;
+  --text: #191919; --text-2: #666666; --grid: #ececea;
+  --s1: #257de0; --s2: #f47230; --ref: #8a8a8a;
+  --good: #0aac23; --warn: #fbb315; --crit: #dc3c3d;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #111111; --surface: #191919; --border: #2c2c2c;
+    --text: #efefef; --text-2: #9c9c9c; --grid: #262626;
+    --s1: #338ced; --s2: #e76624; --ref: #7a7a7a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111111; --surface: #191919; --border: #2c2c2c;
+  --text: #efefef; --text-2: #9c9c9c; --grid: #262626;
+  --s1: #338ced; --s2: #e76624; --ref: #7a7a7a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 24px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--text-2);
+     text-transform: uppercase; letter-spacing: .04em; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill { font-size: 12px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--border);
+        background: var(--surface); color: var(--text-2); }
+.pill b { font-weight: 600; color: var(--text); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+       background: var(--border); vertical-align: middle; }
+.dot.on { background: var(--good); }
+.banner { background: var(--surface); border: 1px solid var(--warn); border-left-width: 4px;
+          padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; display: none; }
+.grid { display: grid; gap: 12px; }
+.g3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.g2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+@media (max-width: 480px) { .g2 { grid-template-columns: 1fr; } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+label { display: flex; flex-direction: column; font-size: 12px; color: var(--text-2); gap: 3px; }
+input, select { width: 96px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
+                background: var(--bg); color: var(--text); font: inherit; }
+button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg);
+         color: var(--text); font: inherit; cursor: pointer; }
+button:hover { border-color: var(--text-2); }
+button.primary { background: var(--s1); border-color: var(--s1); color: #fff; }
+button.danger { border-color: var(--crit); color: var(--crit); }
+.hint { font-size: 12px; color: var(--text-2); margin: 8px 0 0; }
+.tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 12px; color: var(--text-2); }
+.tile .sub { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.check { display: flex; gap: 12px; align-items: center; }
+.check .icon { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+               font-weight: 700; color: #fff; background: var(--border); flex: none; }
+.check .title { font-weight: 600; }
+.chart-wrap { position: relative; height: 230px; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-2); margin-bottom: 6px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+.legend i.dash { background: repeating-linear-gradient(90deg, var(--ref) 0 4px, transparent 4px 7px); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { font-weight: 600; color: var(--text-2); font-size: 12px; }
+.scroll { overflow-x: auto; }
+#log { font: 12px/1.5 var(--mono); height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+       background: var(--bg); border-radius: 6px; padding: 8px; margin: 0; }
+#log .src { color: var(--text-2); }
+.exp li { margin-bottom: 8px; }
+.exp b { font-weight: 600; }
+.empty { color: var(--text-2); font-size: 13px; padding: 8px 0; }
+section { margin-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tier-0 lab</h1>
+    <div class="pills">
+      <span class="pill"><span class="dot" id="p-ingest"></span><b>ingest</b> <span id="p-ingest-t">stopped</span></span>
+      <span class="pill"><span class="dot" id="p-sim"></span><b>detector-sim</b> <span id="p-sim-t">stopped</span></span>
+      <span class="pill"><span class="dot" id="p-oha"></span><b>oha</b> <span id="p-oha-t">idle</span></span>
+    </div>
+  </header>
+  <div class="banner" id="banner"></div>
+
+  <div class="grid g3">
+    <div class="card">
+      <h2>Ingest (Go)</h2>
+      <div class="row">
+        <button class="primary" onclick="post('/api/ingest/start')">Start</button>
+        <button onclick="post('/api/ingest/term')">Stop (SIGTERM)</button>
+        <button class="danger" onclick="post('/api/ingest/kill')">kill -9</button>
+      </div>
+      <p class="hint">SIGTERM drains in-flight requests and logs an exact final count. kill -9 skips all of that.</p>
+    </div>
+    <div class="card">
+      <h2>Detector-sim → ingest</h2>
+      <div class="row">
+        <label>rate /s <input id="rate" type="number" value="2000" min="0"></label>
+        <label>start id <input id="start" type="number" value="0" min="0"></label>
+        <label>limit <input id="limit" type="number" value="60000" min="0"></label>
+        <button class="primary" onclick="startSim()">Run</button>
+        <button onclick="post('/api/sim/stop')">Stop</button>
+      </div>
+      <p class="hint">rate 0 = as fast as possible · limit 0 = whole file (61.5M)</p>
+    </div>
+    <div class="card">
+      <h2>Load test (oha)</h2>
+      <div class="row">
+        <label>connections <select id="conc">
+          <option>1</option><option>2</option><option>4</option><option>8</option>
+          <option>16</option><option>32</option><option>64</option><option>128</option><option>256</option>
+        </select></label>
+        <label>seconds <input id="secs" type="number" value="5" min="1" max="60"></label>
+        <button class="primary" onclick="post('/api/oha',{conc:+val('conc'),seconds:+val('secs')})">Run</button>
+      </div>
+      <p class="hint">Sends a valid event; also counted by ingest. Try 1 → 256 and watch Little's Law.</p>
+    </div>
+  </div>
+
+  <section class="grid tiles">
+    <div class="card tile"><div class="k">sim sent (this run)</div><div class="v" id="t-sent">0</div><div class="sub" id="t-rate">—</div></div>
+    <div class="card tile"><div class="k">sim got 202</div><div class="v" id="t-acc">0</div><div class="sub" id="t-rej">rejected 0</div></div>
+    <div class="card tile"><div class="k">ingest received (this run)</div><div class="v" id="t-recv">0</div><div class="sub" id="t-total">ingest total 0</div></div>
+    <div class="card tile"><div class="k">sim failed (no 202)</div><div class="v" id="t-fail">0</div><div class="sub">network error / ingest down</div></div>
+    <div class="card tile"><div class="k">sim lag behind schedule</div><div class="v" id="t-lag">0 ms</div><div class="sub">grows = can't keep up</div></div>
+  </section>
+
+  <section class="card">
+    <div class="check">
+      <div class="icon" id="chk-icon">–</div>
+      <div><div class="title" id="chk-title">No run yet</div><div class="hint" id="chk-sub" style="margin:0">Start ingest, then run the sim. The lab compares what the sim was told (202s) with what ingest counted.</div></div>
+    </div>
+  </section>
+
+  <section class="grid g2">
+    <div class="card">
+      <h2>Events per second</h2>
+      <div class="legend"><span><i style="background:var(--s1)"></i>sim sent</span><span><i style="background:var(--s2)"></i>ingest accepted (incl. oha)</span></div>
+      <div class="chart-wrap"><canvas id="c-rate" aria-label="Events per second, sim sent and ingest accepted"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Sim lag behind schedule (ms)</h2>
+      <div class="chart-wrap"><canvas id="c-lag" aria-label="Sim lag in milliseconds"></canvas></div>
+    </div>
+  </section>
+
+  <section class="grid g2">
+    <div class="card">
+      <h2>Load test: throughput vs connections</h2>
+      <div class="legend"><span><i style="background:var(--s1)"></i>measured req/s</span><span><i class="dash"></i>Little's Law: connections ÷ avg latency</span></div>
+      <div class="chart-wrap"><canvas id="c-oha" aria-label="Load test throughput against number of connections"></canvas></div>
+    </div>
+    <div class="card scroll">
+      <h2>Load tests</h2>
+      <table><thead><tr><th>conn</th><th>req/s</th><th>avg ms</th><th>p99 ms</th><th>Little's Law</th><th>status codes</th></tr></thead>
+      <tbody id="oha-rows"></tbody></table>
+      <div class="empty" id="oha-empty">No load tests yet.</div>
+    </div>
+  </section>
+
+  <section class="card scroll">
+    <h2>Sim runs: sent vs received</h2>
+    <table><thead><tr><th>run</th><th>rate</th><th>event_ids</th><th>sent</th><th>sim got 202</th><th>ingest received</th><th>failed</th><th>verdict</th></tr></thead>
+    <tbody id="run-rows"></tbody></table>
+    <div class="empty" id="run-empty">No finished runs yet.</div>
+  </section>
+
+  <section class="grid g2">
+    <div class="card">
+      <h2>Process logs</h2>
+      <pre id="log"></pre>
+    </div>
+    <div class="card exp">
+      <h2>Experiments</h2>
+      <ol>
+        <li><b>Baseline.</b> Start ingest, run 2000/s × 60k. Verdict should be a green match, lag a few ms.</li>
+        <li><b>Find the ceiling.</b> Rate 0. Sim sent/s flattens around ~5k: who is the bottleneck, sim or ingest? Then run oha at 1 connection and compare.</li>
+        <li><b>Little's Law.</b> oha at 1, 4, 16, 64, 256 connections. Where does measured stop following the dashed line, and what happens to p99 there?</li>
+        <li><b>Graceful stop.</b> During a run, Stop (SIGTERM) ingest, wait 5 s, Start again. Failed climbs, then recovers. Is the verdict exact?</li>
+        <li><b>kill -9.</b> Same, but kill -9. Why does the verdict turn "unknown" instead of match or mismatch?</li>
+        <li><b>Overload.</b> Ask for 20,000/s. Watch the lag chart: a straight line up means the backlog grows forever.</li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const val = id => $(id).value;
+const fmt = n => Math.round(n).toLocaleString();
+let logSeq = 0;
+
+async function post(path, body) {
+  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (j.error) flash(j.error);
+  tick();
+}
+function startSim() { post('/api/sim/start', {rate: +val('rate'), start: +val('start'), limit: +val('limit')}); }
+function flash(msg) { const b = $('banner'); b.textContent = msg; b.style.display = 'block'; clearTimeout(flash.t); flash.t = setTimeout(() => b.style.display = 'none', 6000); }
+
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function baseOpts(yTitle) {
+  return {
+    animation: false, responsive: true, maintainAspectRatio: false,
+    interaction: {mode: 'index', intersect: false},
+    plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}`}}},
+    scales: {
+      x: {type: 'linear', title: {display: true, text: 'seconds since lab start'}, ticks: {maxTicksLimit: 8}},
+      y: {beginAtZero: true, title: {display: true, text: yTitle}, ticks: {callback: v => fmt(v)}},
+    },
+    elements: {point: {radius: 0, hoverRadius: 4}, line: {borderWidth: 2, tension: 0}},
+  };
+}
+const charts = {
+  rate: new Chart($('c-rate'), {type: 'line', data: {datasets: [
+    {label: 'sim sent /s', data: []}, {label: 'ingest accepted /s', data: []}]}, options: baseOpts('events / s')}),
+  lag: new Chart($('c-lag'), {type: 'line', data: {datasets: [{label: 'lag ms', data: []}]}, options: baseOpts('ms')}),
+  oha: new Chart($('c-oha'), {type: 'line', data: {labels: [], datasets: [
+    {label: 'measured req/s', data: []}, {label: "Little's Law req/s", data: [], borderDash: [5, 4]}]},
+    options: (() => { const o = baseOpts('requests / s');
+      o.scales.x = {type: 'category', title: {display: true, text: 'concurrent connections'}};
+      o.elements.point = {radius: 4, hoverRadius: 6}; return o; })()}),
+};
+function paint() {
+  Chart.defaults.color = css('--text-2');
+  Chart.defaults.borderColor = css('--grid');
+  const s1 = css('--s1'), s2 = css('--s2'), ref = css('--ref');
+  charts.rate.data.datasets[0].borderColor = s1; charts.rate.data.datasets[1].borderColor = s2;
+  charts.lag.data.datasets[0].borderColor = s1;
+  charts.oha.data.datasets[0].borderColor = s1; charts.oha.data.datasets[0].backgroundColor = s1;
+  charts.oha.data.datasets[1].borderColor = ref; charts.oha.data.datasets[1].backgroundColor = ref;
+  for (const c of Object.values(charts)) {
+    for (const ax of Object.values(c.options.scales)) { ax.grid = {color: css('--grid')}; ax.ticks.color = css('--text-2'); ax.title.color = css('--text-2'); }
+    c.update('none');
+  }
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
+
+function setCheck(kind, title, sub) {
+  const colors = {good: '--good', bad: '--crit', unknown: '--warn', idle: '--border'};
+  const icons = {good: '✓', bad: '✗', unknown: '?', idle: '–'};
+  $('chk-icon').style.background = css(colors[kind]); $('chk-icon').textContent = icons[kind];
+  $('chk-title').textContent = title; $('chk-sub').textContent = sub;
+}
+function verdict(r) {
+  if (!r.exact) return ['unknown', 'Unknown: ingest was killed', 'kill -9 lost the in-memory counter, so events accepted after the last scrape (≤ 1 s) are uncounted. Only a durable record (the ledger) can answer this.'];
+  if (r.oha_during) return ['unknown', 'Unknown: load test ran during this run', 'oha traffic was counted by ingest too, so the totals are mixed.'];
+  const d = r.ingest_received - r.sim_accepted;
+  if (d === 0) return ['good', `Match: ${fmt(r.sim_accepted)} = ${fmt(r.ingest_received)}`, `Every 202 the sim got is in ingest's count. ${fmt(r.failed)} events failed and were not retried.`];
+  return ['bad', `Mismatch: ingest ${d > 0 ? 'has ' + fmt(d) + ' more' : 'is missing ' + fmt(-d)}`,
+          d > 0 ? 'Ingest counted events the sim thinks failed: the reply was lost, not the request.' : 'The sim got 202s that ingest never counted.'];
+}
+
+async function tick() {
+  let s;
+  try { s = await (await fetch('/api/state?since=' + logSeq)).json(); } catch { return; }
+  for (const [k, on] of Object.entries(s.procs)) {
+    $('p-' + k).classList.toggle('on', on);
+    $('p-' + k + '-t').textContent = on ? (k === 'oha' ? 'running' : 'running') : (k === 'oha' ? 'idle' : 'stopped');
+  }
+  if (s.external && !s.procs.ingest) { $('banner').textContent = s.external + '. Stop it, then press Start here.'; $('banner').style.display = 'block'; }
+
+  // tiles
+  const run = s.run || s.runs[0];
+  const sm = s.sim;
+  $('t-sent').textContent = fmt(sm.sent);
+  $('t-acc').textContent = fmt(sm.accepted); $('t-rej').textContent = 'rejected ' + fmt(sm.rejected);
+  $('t-fail').textContent = fmt(sm.failed);
+  $('t-lag').textContent = fmt(sm.lag) + ' ms';
+  $('t-recv').textContent = run ? fmt(run.ingest_received) : '0';
+  $('t-total').textContent = 'ingest total ' + fmt(s.ingest ? s.ingest.accepted : 0) + (s.ingest ? ` · pid ${s.ingest.pid}` : '');
+
+  // check
+  if (s.run) {
+    const d = s.run.ingest_received - s.run.sim_accepted;
+    setCheck('idle', `Run in progress: sim got ${fmt(s.run.sim_accepted)} × 202, ingest counted ${fmt(s.run.ingest_received)}`,
+             `Difference ${fmt(d)} while running is normal: the two are sampled at different moments. Judge at the end.`);
+  } else if (s.runs.length) { setCheck(...verdict(s.runs[0])); }
+
+  // rate + lag charts, from 1 Hz samples
+  const pts = s.samples, rs = [], ri = [], lag = [];
+  for (let i = 1; i < pts.length; i++) {
+    const dt = pts[i].t - pts[i - 1].t || 1;
+    rs.push({x: pts[i].t, y: Math.max(0, (pts[i].sim_sent - pts[i - 1].sim_sent) / dt)});
+    ri.push({x: pts[i].t, y: Math.max(0, (pts[i].ingest_accepted - pts[i - 1].ingest_accepted) / dt)});
+    lag.push({x: pts[i].t, y: pts[i].lag});
+  }
+  const lastRate = rs.length ? rs[rs.length - 1].y : 0;
+  $('t-rate').textContent = s.procs.sim ? fmt(lastRate) + ' events/s now' : 'idle';
+  const win = 180;  // last 3 minutes
+  charts.rate.data.datasets[0].data = rs.slice(-win); charts.rate.data.datasets[1].data = ri.slice(-win);
+  charts.lag.data.datasets[0].data = lag.slice(-win);
+
+  // oha: latest result per connection count
+  const by = {};
+  for (const r of [...s.oha_runs].reverse()) by[r.conc] = r;
+  const cs = Object.keys(by).map(Number).sort((a, b) => a - b);
+  charts.oha.data.labels = cs.map(String);
+  charts.oha.data.datasets[0].data = cs.map(c => by[c].rps);
+  charts.oha.data.datasets[1].data = cs.map(c => by[c].little_rps);
+  for (const c of Object.values(charts)) c.update('none');
+
+  $('oha-empty').style.display = s.oha_runs.length ? 'none' : 'block';
+  $('oha-rows').innerHTML = s.oha_runs.map(r => `<tr><td>${r.conc}</td><td>${fmt(r.rps)}</td><td>${r.avg_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td><td>${fmt(r.little_rps)}</td><td>${Object.entries(r.codes).map(([k, v]) => k + ': ' + fmt(v)).join(', ') || Object.keys(r.errors).join(', ')}</td></tr>`).join('');
+
+  $('run-empty').style.display = s.runs.length ? 'none' : 'block';
+  $('run-rows').innerHTML = s.runs.map((r, i) => {
+    const [kind, title] = verdict(r);
+    const mark = {good: '✓', bad: '✗', unknown: '?'}[kind];
+    const color = {good: '--good', bad: '--crit', unknown: '--warn'}[kind];
+    const last = r.start + r.sent - 1;
+    return `<tr><td>#${s.runs.length - i}</td><td>${r.rate ? fmt(r.rate) + '/s' : 'max'}</td><td>${fmt(r.start)}…${fmt(last)}</td><td>${fmt(r.sent)}</td><td>${fmt(r.sim_accepted)}</td><td>${fmt(r.ingest_received)}</td><td>${fmt(r.failed)}</td><td style="text-align:left"><span style="color:var(${color});font-weight:700">${mark}</span> ${title}</td></tr>`;
+  }).join('');
+
+  // logs
+  if (s.logs.length) {
+    const el = $('log'), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+    for (const [seq, t, src, line] of s.logs) {
+      const div = document.createElement('div');
+      div.innerHTML = `<span class="src">${t.toFixed(1).padStart(7)}  ${src.padEnd(6)}</span> `;
+      div.appendChild(document.createTextNode(line));
+      el.appendChild(div); logSeq = seq;
+    }
+    while (el.childNodes.length > 400) el.removeChild(el.firstChild);
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+}
+paint();
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

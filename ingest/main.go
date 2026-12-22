@@ -26,8 +26,22 @@ type stats struct {
 }
 
 type server struct {
-	stats stats
-	print bool
+	stats   stats
+	print   bool
+	started time.Time
+}
+
+// getStats returns the counters as JSON, for tools/lab (and a preview of step 12's /metrics).
+// Counters live in memory: they restart at 0 with the process, and a kill -9 loses them.
+func (s *server) getStats(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int64{
+		"accepted":   s.stats.accepted.Load(),
+		"rejected":   s.stats.rejected.Load(),
+		"too_large":  s.stats.tooLarge.Load(),
+		"started_ns": s.started.UnixNano(),
+		"pid":        int64(os.Getpid()),
+	})
 }
 
 func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
@@ -88,9 +102,10 @@ func main() {
 	printEvents := flag.Bool("print", false, "print every accepted event to stdout")
 	flag.Parse()
 
-	s := &server{print: *printEvents}
+	s := &server{print: *printEvents, started: time.Now()}
 	mux := http.NewServeMux() // router ==> post to /events goes to createEvent
 	mux.HandleFunc("POST /events", s.createEvent)
+	mux.HandleFunc("GET /stats", s.getStats)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           mux,

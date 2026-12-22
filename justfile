@@ -40,3 +40,7 @@ argocd-wake:
 status:
     ctlptl get clusters
     kubectl --context {{context}} get nodes -o wide
+
+# Lab dashboard: start/stop/kill ingest, run the sim and oha, watch the numbers (http://localhost:8800)
+lab:
+    python3 tools/lab/lab.py
