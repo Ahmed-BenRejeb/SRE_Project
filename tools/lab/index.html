@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,76 +7,93 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+  // apply the saved theme before first paint (light is the default)
+  let t = new URLSearchParams(location.search).get('theme');
+  try { t = t || localStorage.getItem('lab-theme'); } catch {}
+  if (t === 'dark') document.documentElement.dataset.theme = 'dark';
+</script>
 <style>
 :root {
   color-scheme: light;
-  --bg: #f5f7ff; --surface: #ffffff; --border: #e4e7f2; --text: #161a2e; --text-2: #5d6482; --grid: #eef0f7;
-  /* one color per component, used everywhere: flow, tiles, charts */
-  --sim: #257de0;     --sim-soft: #e6f0fc;
-  --ingest: #f47230;  --ingest-soft: #feeee5;
-  --oha: #6a4ce2;     --oha-soft: #efebfc;
-  --file: #00a383;    --file-soft: #e0f6f1;
-  --future: #a3a9c2;
-  --ref: #8a8fa8;
-  /* status, never used as a series color */
-  --good: #0a9a20; --warn: #e09a00; --crit: #dc3c3d;
+  --bg: #f5f7ff; --surface: #ffffff; --surface-2: #fafbff; --border: #e4e7f2;
+  --text: #161a2e; --text-2: #5d6482; --text-3: #a0a6bf; --grid: #eef0f7; --edge: #c9cede;
+  --glow-1: #dfe9ff; --glow-2: #ffe9dc;
+  /* one color per component, used everywhere: flow, tiles, charts, logs */
+  --file: #5b6b8c; --sim: #257de0; --pool: #d6407f; --ingest: #f47230;
+  --kafka: #00a383; --trigger: #008a17; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
+  /* status, never used as a component color */
+  --good: #0a9a20; --warn: #e09a00; --crit: #dc3c3d; --crit-soft: #fff4f4;
   --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: 0 1px 2px rgba(20,30,80,.04), 0 8px 24px -12px rgba(20,30,80,.12);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1120; --surface: #161a2c; --surface-2: #1b2034; --border: #272c44;
+  --text: #e9ebf5; --text-2: #9aa0bd; --text-3: #5f6684; --grid: #222740; --edge: #3a405c;
+  --glow-1: #16224a; --glow-2: #2a1a20;
+  --file: #8796b5; --sim: #338ced; --pool: #e24d8b; --ingest: #e76624;
+  --kafka: #00a888; --trigger: #0aac23; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
+  --good: #0aac23; --warn: #fbb315; --crit: #eb6263; --crit-soft: #2a1719;
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
 }
 * { box-sizing: border-box; }
-body { margin: 0; color: var(--text); font: 14px/1.5 Inter, system-ui, sans-serif;
-       background: radial-gradient(1200px 500px at 10% -10%, #dfe9ff 0%, transparent 60%),
-                   radial-gradient(900px 500px at 100% 0%, #ffe9dc 0%, transparent 55%), var(--bg);
-       min-height: 100vh; }
+body { margin: 0; color: var(--text); font: 14px/1.5 Inter, system-ui, sans-serif; min-height: 100vh;
+       background: radial-gradient(1200px 500px at 10% -10%, var(--glow-1) 0%, transparent 60%),
+                   radial-gradient(900px 500px at 100% 0%, var(--glow-2) 0%, transparent 55%), var(--bg); }
 main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 56px; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-bottom: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 18px; }
 h1 { font-size: 26px; font-weight: 800; margin: 0; letter-spacing: -.02em;
      background: linear-gradient(90deg, var(--sim), var(--oha) 50%, var(--ingest)); -webkit-background-clip: text;
      background-clip: text; color: transparent; }
 .tagline { color: var(--text-2); font-size: 13px; }
 h2 { font-size: 12px; font-weight: 700; margin: 0 0 10px; color: var(--text-2); text-transform: uppercase; letter-spacing: .06em; }
-.pills { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; align-items: center; }
 .pill { font-size: 12px; padding: 4px 12px; border-radius: 99px; background: var(--surface);
-        border: 1px solid var(--border); color: var(--text-2); box-shadow: 0 1px 2px rgba(20,30,80,.05); }
+        border: 1px solid var(--border); color: var(--text-2); box-shadow: var(--shadow); }
 .pill b { font-weight: 600; color: var(--text); }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #cfd3e3; vertical-align: middle; }
-.dot.on { background: var(--good); box-shadow: 0 0 0 3px rgba(10,154,32,.15); }
-.banner { background: #fff8e6; border: 1px solid #f5d27a; border-left: 4px solid var(--warn);
-          padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--text-3); vertical-align: middle; }
+.dot.on { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 20%, transparent); }
+#theme { padding: 5px 12px; border-radius: 99px; font-size: 12px; }
+.banner { background: color-mix(in srgb, var(--warn) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--surface));
+          border-left: 4px solid var(--warn); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; display: none; }
 .grid { display: grid; gap: 14px; }
 .g3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
 .g2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
 .tiles { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 @media (max-width: 480px) { .g2 { grid-template-columns: 1fr; } }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; min-width: 0;
-        box-shadow: 0 1px 2px rgba(20,30,80,.04), 0 8px 24px -12px rgba(20,30,80,.12); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; min-width: 0; box-shadow: var(--shadow); }
 .card.accent { border-top: 4px solid var(--c); }
 .card.accent h2 { color: var(--c); }
 section { margin-top: 14px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 label { display: flex; flex-direction: column; font-size: 12px; color: var(--text-2); gap: 3px; }
-input, select { width: 96px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
-                background: #fafbff; color: var(--text); font: inherit; }
-button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: #fff;
+input, select { width: 92px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
+                background: var(--surface-2); color: var(--text); font: inherit; }
+select.wide { width: 150px; }
+button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
          color: var(--text); font: inherit; font-weight: 500; cursor: pointer; transition: transform .05s, box-shadow .15s; }
-button:hover { box-shadow: 0 2px 8px rgba(20,30,80,.12); }
+button:hover { box-shadow: 0 2px 10px color-mix(in srgb, var(--text) 15%, transparent); }
 button:active { transform: translateY(1px); }
 button.go { background: var(--c); border-color: var(--c); color: #fff; }
 button.danger { border-color: var(--crit); color: var(--crit); }
-.hint { font-size: 12px; color: var(--text-2); margin: 8px 0 0; }
+.hint { font-size: 12px; color: var(--text-2); margin: 8px 0 0; overflow-wrap: anywhere; }
 /* flow diagram */
 #flow-card { padding: 16px 16px 10px; }
 .flow-head { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: baseline; margin-bottom: 4px; }
-.flow-head .legend { margin: 0; }
 #flow { width: 100%; height: auto; display: block; overflow: visible; }
-#flow .node rect { stroke-width: 2; }
-#flow .t1 { font: 700 13px Inter, sans-serif; }
-#flow .t2 { font: 700 19px Inter, sans-serif; fill: var(--text); }
-#flow .t3 { font: 500 11px Inter, sans-serif; fill: var(--text-2); }
-#flow .edge { fill: none; stroke-width: 3; stroke-linecap: round; }
-#flow .elabel { font: 600 12px Inter, sans-serif; }
-#flow .future rect { fill: #f7f8fc; stroke: var(--future); stroke-dasharray: 6 5; }
-#flow .future .t1, #flow .future .t3 { fill: var(--future); }
-#flow .badge { font: 700 10px Inter, sans-serif; letter-spacing: .05em; }
+#flow .title { font: 700 13px Inter, sans-serif; fill: var(--text); }
+#flow .big { font: 800 19px Inter, sans-serif; fill: var(--text); }
+#flow .small { font: 500 11px Inter, sans-serif; fill: var(--text-2); }
+#flow .edge { fill: none; stroke-width: 3; stroke-linecap: round; stroke: var(--edge); }
+#flow .edge.future { stroke-dasharray: 6 6; opacity: .7; }
+#flow .edge.off { opacity: .18; }
+#flow .rate { font: 700 12px Inter, sans-serif; }
+#flow .badge { font: 700 10px Inter, sans-serif; letter-spacing: .05em; fill: #fff; }
+#flow .nodebox { stroke-width: 2; }
+#flow g.future .nodebox { fill: var(--surface-2); stroke: var(--future); stroke-dasharray: 6 5; }
+#flow g.future .title, #flow g.future .small { fill: var(--future); }
+#flow g.off { opacity: .35; }
 .flow-note { font-size: 12px; color: var(--text-2); margin: 2px 0 0; }
 /* tiles */
 .tile { border-left: 4px solid var(--c); }
@@ -85,7 +102,7 @@ button.danger { border-color: var(--crit); color: var(--crit); }
 .tile .sub { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .check { display: flex; gap: 14px; align-items: center; }
 .check .icon { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
-               font-weight: 800; font-size: 18px; color: #fff; background: #cfd3e3; flex: none; }
+               font-weight: 800; font-size: 18px; color: #fff; background: var(--text-3); flex: none; }
 .check .title { font-weight: 700; font-size: 15px; }
 .chart-wrap { position: relative; height: 230px; }
 .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-2); margin-bottom: 8px; flex-wrap: wrap; align-items: center; }
@@ -98,8 +115,8 @@ th:first-child, td:first-child { text-align: left; }
 th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 .scroll { overflow-x: auto; }
 #log { font: 12px/1.55 var(--mono); height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all;
-       background: #f8f9fd; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0; }
-#log .t { color: #a0a6bf; }
+       background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0; }
+#log .t { color: var(--text-3); }
 #log .src { font-weight: 600; }
 .exp ol { padding-left: 20px; margin: 0; }
 .exp li { margin-bottom: 9px; }
@@ -113,10 +130,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <h1>Tier-0 lab</h1>
       <div class="tagline">A miniature CERN data pipeline. Start things, break things, watch the numbers.</div>
     </div>
-    <div class="pills">
-      <span class="pill"><span class="dot" id="p-sim"></span><b>detector-sim</b> <span id="p-sim-t">stopped</span></span>
-      <span class="pill"><span class="dot" id="p-ingest"></span><b>ingest</b> <span id="p-ingest-t">stopped</span></span>
-      <span class="pill"><span class="dot" id="p-oha"></span><b>oha</b> <span id="p-oha-t">idle</span></span>
+    <div class="pills" id="pills">
+      <button id="theme" onclick="toggleTheme()">☾ Dark</button>
     </div>
   </header>
   <div class="banner" id="banner"></div>
@@ -126,89 +141,32 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
     <div class="flow-head">
       <h2 style="margin:0">How events move</h2>
       <div class="legend">
-        <span><i class="ball" style="background:var(--sim)"></i>sim event</span>
+        <span><i class="ball" style="background:var(--sim)"></i>event</span>
         <span><i class="ball" style="background:var(--oha)"></i>load-test request</span>
         <span><i class="ball" style="background:var(--crit)"></i>failed (no 202)</span>
         <span><i class="ball" style="background:var(--warn)"></i>rejected (400)</span>
         <span id="per-dot">each dot = 1 event</span>
       </div>
     </div>
-    <svg id="flow" viewBox="0 0 1200 300" role="img" aria-label="Pipeline: ROOT file to detector-sim to ingest; Redpanda and trigger come in later steps">
-      <defs>
-        <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#c4c9db"/>
-        </marker>
-      </defs>
-      <!-- edges (drawn first, under nodes) -->
-      <path id="e-read" class="edge" d="M150,110 L190,110" stroke="#c4c9db"/>
-      <path id="e-post" class="edge" d="M340,110 L570,110" stroke="#c4c9db" marker-end="url(#arrow)"/>
-      <path id="e-oha" class="edge" d="M340,232 C470,232 450,140 570,140" stroke="#c4c9db" marker-end="url(#arrow)"/>
-      <path id="e-fail" class="edge" d="M455,110 C455,170 455,200 455,232" stroke="#f3c9c9" stroke-dasharray="3 5"/>
-      <path id="e-kafka" class="edge" d="M730,110 L800,110" stroke="#d7dae6" stroke-dasharray="6 6" marker-end="url(#arrow)"/>
-      <path id="e-trig" class="edge" d="M960,110 L1030,110" stroke="#d7dae6" stroke-dasharray="6 6" marker-end="url(#arrow)"/>
-      <text class="elabel" id="l-post" x="455" y="98" text-anchor="middle" fill="var(--sim)">idle</text>
-      <text class="t3" x="455" y="128" text-anchor="middle">HTTP POST /events · 1 conn</text>
-      <text class="elabel" id="l-oha" x="470" y="226" text-anchor="middle" fill="var(--oha)"></text>
-      <!-- failed bucket -->
-      <g id="n-fail">
-        <rect x="400" y="236" width="110" height="46" rx="10" fill="#fff4f4" stroke="#f3c9c9" stroke-width="2"/>
-        <text class="t3" x="455" y="254" text-anchor="middle" fill="var(--crit)" style="fill:var(--crit);font-weight:700">✗ failed</text>
-        <text class="t3" id="v-fail" x="455" y="272" text-anchor="middle">0</text>
-      </g>
-      <!-- nodes -->
-      <g class="node" id="n-file">
-        <rect x="20" y="70" width="130" height="80" rx="14" fill="var(--file-soft)" stroke="var(--file)"/>
-        <text class="t1" x="85" y="94" text-anchor="middle" fill="var(--file)">ROOT file</text>
-        <text class="t2" x="85" y="118" text-anchor="middle">61.5M</text>
-        <text class="t3" x="85" y="136" text-anchor="middle">CMS collisions, 2012</text>
-      </g>
-      <g class="node" id="n-sim">
-        <rect id="r-sim" x="190" y="62" width="150" height="96" rx="14" fill="var(--sim-soft)" stroke="var(--sim)"/>
-        <text class="t1" x="265" y="86" text-anchor="middle" fill="var(--sim)">detector-sim</text>
-        <text class="t2" id="v-sim" x="265" y="112" text-anchor="middle">0</text>
-        <text class="t3" id="v-sim2" x="265" y="130" text-anchor="middle">idle</text>
-        <rect x="205" y="140" width="120" height="6" rx="3" fill="#ffffff" stroke="none"/>
-        <rect id="lagbar" x="205" y="140" width="0" height="6" rx="3" fill="var(--warn)" stroke="none"/>
-      </g>
-      <g class="node" id="n-oha">
-        <rect id="r-oha" x="190" y="200" width="150" height="64" rx="14" fill="var(--oha-soft)" stroke="var(--oha)"/>
-        <text class="t1" x="265" y="224" text-anchor="middle" fill="var(--oha)">oha load test</text>
-        <text class="t3" id="v-oha" x="265" y="244" text-anchor="middle">idle</text>
-      </g>
-      <g class="node" id="n-ingest">
-        <rect id="r-ingest" x="570" y="56" width="160" height="108" rx="14" fill="var(--ingest-soft)" stroke="var(--ingest)"/>
-        <text class="t1" x="650" y="80" text-anchor="middle" fill="var(--ingest)">ingest (Go)</text>
-        <text class="t2" id="v-ingest" x="650" y="106" text-anchor="middle">0</text>
-        <text class="t3" id="v-ingest2" x="650" y="124" text-anchor="middle">accepted</text>
-        <text class="t3" id="v-ingest3" x="650" y="142" text-anchor="middle">stopped</text>
-        <rect id="b-ingest" x="690" y="46" width="52" height="18" rx="9" fill="var(--crit)" stroke="none"/>
-        <text id="bt-ingest" class="badge" x="716" y="59" text-anchor="middle" fill="#fff">DOWN</text>
-      </g>
-      <g class="node future">
-        <rect x="800" y="66" width="160" height="88" rx="14"/>
-        <text class="t1" x="880" y="96" text-anchor="middle">Redpanda</text>
-        <text class="t3" x="880" y="116" text-anchor="middle">topic raw-events</text>
-        <text class="t3" x="880" y="134" text-anchor="middle">steps 6–7</text>
-      </g>
-      <g class="node future">
-        <rect x="1030" y="66" width="150" height="88" rx="14"/>
-        <text class="t1" x="1105" y="96" text-anchor="middle">trigger</text>
-        <text class="t3" x="1105" y="116" text-anchor="middle">2 muons, opposite charge</text>
-        <text class="t3" x="1105" y="134" text-anchor="middle">step 8 · live plot</text>
-      </g>
-      <g id="particles"></g>
-    </svg>
-    <p class="flow-note" id="flow-note">Today events stop at ingest: it validates, counts, answers 202, and drops them. Step 7 sends them on to Redpanda.</p>
+    <svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg>
+    <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Today events stop at ingest: it validates, counts, answers 202, and drops them. Step 7 sends them on to Redpanda.</p>
   </div>
 
   <!-- ===== controls ===== -->
-  <section class="grid g3">
+  <section class="grid g3" id="controls">
     <div class="card accent" style="--c:var(--sim)">
       <h2>Detector-sim → ingest</h2>
       <div class="row">
         <label>rate /s <input id="rate" type="number" value="2000" min="0"></label>
         <label>start id <input id="start" type="number" value="0" min="0"></label>
         <label>limit <input id="limit" type="number" value="60000" min="0"></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>sender <select id="sender" class="wide" onchange="$('workers-wrap').style.display = this.value === 'd2' ? '' : 'none'">
+          <option value="python">python · 1 connection</option>
+          <option value="d2">d2 worker pool</option>
+        </select></label>
+        <label id="workers-wrap" style="display:none">workers <input id="workers" type="number" value="8" min="1" max="256"></label>
         <button class="go" style="--c:var(--sim)" onclick="startSim()">▶ Run</button>
         <button onclick="post('/api/sim/stop')">■ Stop</button>
       </div>
@@ -240,16 +198,16 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
   <!-- ===== tiles ===== -->
   <section class="grid tiles">
     <div class="card tile" style="--c:var(--sim)"><div class="k">sim sent (this run)</div><div class="v" id="t-sent">0</div><div class="sub" id="t-rate">idle</div></div>
-    <div class="card tile" style="--c:var(--sim)"><div class="k">sim got 202</div><div class="v" id="t-acc">0</div><div class="sub" id="t-rej">rejected 0</div></div>
+    <div class="card tile" style="--c:var(--sim)"><div class="k">sender got 202</div><div class="v" id="t-acc">0</div><div class="sub" id="t-rej">rejected 0</div></div>
     <div class="card tile" style="--c:var(--ingest)"><div class="k">ingest received (this run)</div><div class="v" id="t-recv">0</div><div class="sub" id="t-total">ingest total 0</div></div>
-    <div class="card tile" style="--c:var(--crit)"><div class="k">sim failed (no 202)</div><div class="v" id="t-fail">0</div><div class="sub">network error / ingest down</div></div>
+    <div class="card tile" style="--c:var(--crit)"><div class="k">failed (no 202)</div><div class="v" id="t-fail">0</div><div class="sub" id="t-ab">network error / ingest down</div></div>
     <div class="card tile" style="--c:var(--warn)"><div class="k">sim lag behind schedule</div><div class="v" id="t-lag">0 ms</div><div class="sub">keeps growing = can't keep up</div></div>
   </section>
 
   <section class="card">
     <div class="check">
       <div class="icon" id="chk-icon">–</div>
-      <div><div class="title" id="chk-title">No run yet</div><div class="hint" id="chk-sub" style="margin:0">Start ingest, then run the sim. The lab compares what the sim was told (202s) with what ingest counted.</div></div>
+      <div><div class="title" id="chk-title">No run yet</div><div class="hint" id="chk-sub" style="margin:0">Start ingest, then run the sim. The lab compares what the sender was told (202s) with what ingest counted.</div></div>
     </div>
   </section>
 
@@ -261,8 +219,9 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <div class="chart-wrap"><canvas id="c-rate" aria-label="Events per second, sim sent and ingest accepted"></canvas></div>
     </div>
     <div class="card">
-      <h2>Sim lag behind schedule (ms)</h2>
-      <div class="chart-wrap"><canvas id="c-lag" aria-label="Sim lag in milliseconds"></canvas></div>
+      <h2>Backlog: sim lag (ms) and d2 queue</h2>
+      <div class="legend"><span><i style="background:var(--sim)"></i>sim lag, ms</span><span><i style="background:var(--pool)"></i>d2 queue (events waiting, of 100)</span></div>
+      <div class="chart-wrap"><canvas id="c-lag" aria-label="Sim lag in milliseconds and d2 queue depth"></canvas></div>
     </div>
   </section>
 
@@ -282,7 +241,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 
   <section class="card scroll">
     <h2>Sim runs: sent vs received</h2>
-    <table><thead><tr><th>run</th><th>rate</th><th>event_ids</th><th>sent</th><th>sim got 202</th><th>ingest received</th><th>failed</th><th>verdict</th></tr></thead>
+    <table><thead><tr><th>run</th><th>sender</th><th>rate</th><th>event_ids</th><th>sent</th><th>sender got 202</th><th>ingest received</th><th>failed</th><th>verdict</th></tr></thead>
     <tbody id="run-rows"></tbody></table>
     <div class="empty" id="run-empty">No finished runs yet.</div>
   </section>
@@ -296,11 +255,11 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <h2>Experiments</h2>
       <ol>
         <li><b>Baseline.</b> Start ingest, run 2000/s × 60k. Verdict should be a green match, lag a few ms.</li>
-        <li><b>Find the ceiling.</b> Rate 0. Sim sent/s flattens around ~5k: who is the bottleneck, sim or ingest? Then run oha at 1 connection and compare.</li>
+        <li><b>Find the ceiling.</b> Rate 0 with the python sender: ~5k/s. Switch the sender to d2 with 1, 4, 16 workers. Where does it stop improving, and why?</li>
+        <li><b>Watch the queue.</b> d2 with 1 worker at rate 0: the d2 queue sits near 100 (workers are the bottleneck). With 16 workers it drops toward 0 (now the sim is).</li>
         <li><b>Little's Law.</b> oha at 1, 4, 16, 64, 256 connections. Where does measured stop following the dashed line, and what happens to p99 there?</li>
-        <li><b>Graceful stop.</b> During a run, Stop (SIGTERM) ingest, wait 5 s, Start again. Watch dots fall into "failed", then recover. Is the verdict exact?</li>
-        <li><b>kill -9.</b> Same, but kill -9. Why does the verdict turn "unknown" instead of match or mismatch?</li>
-        <li><b>Overload.</b> Ask for 20,000/s. Watch the lag bar under detector-sim and the lag chart: a line going straight up means the backlog grows forever.</li>
+        <li><b>Graceful stop vs kill -9.</b> During a run, stop ingest with SIGTERM, restart it; then repeat with kill -9. Why is one verdict exact and the other "unknown"?</li>
+        <li><b>Noisy neighbour.</b> Run the sim at 3000/s, then oha at 8 connections. Does the sim keep its rate?</li>
       </ol>
     </div>
   </section>
@@ -309,9 +268,10 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 <script>
 const $ = id => document.getElementById(id);
 const val = id => $(id).value;
-const fmt = n => Math.round(n).toLocaleString();
+const fmt = n => Math.round(n || 0).toLocaleString();
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-let logSeq = 0;
+const NS = 'http://www.w3.org/2000/svg';
+let logSeq = 0, pipe = null, pipeVersion = '', lastState = null;
 
 async function post(path, body) {
   const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
@@ -319,125 +279,278 @@ async function post(path, body) {
   if (j.error) flash(j.error);
   tick();
 }
-function startSim() { post('/api/sim/start', {rate: +val('rate'), start: +val('start'), limit: +val('limit')}); }
+function startSim() {
+  post('/api/sim/start', {rate: +val('rate'), start: +val('start'), limit: +val('limit'), sender: val('sender'), workers: +val('workers')});
+}
 function flash(msg) { const b = $('banner'); b.textContent = msg; b.style.display = 'block'; clearTimeout(flash.t); flash.t = setTimeout(() => b.style.display = 'none', 6000); }
+
+/* ---------------- theme ---------------- */
+function toggleTheme() {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  try { localStorage.setItem('lab-theme', dark ? 'dark' : 'light'); } catch {}
+  applyTheme();
+}
+function applyTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  $('theme').textContent = dark ? '☀ Light' : '☾ Dark';
+  Chart.defaults.color = css('--text-2');
+  const set = (ds, v, a) => { ds.borderColor = css(v); ds.backgroundColor = a ? fillOf(css(v), a) : css(v); };
+  set(charts.rate.data.datasets[0], '--sim', .08); set(charts.rate.data.datasets[1], '--ingest', .06);
+  set(charts.lag.data.datasets[0], '--sim', .10); set(charts.lag.data.datasets[1], '--pool', 0);
+  set(charts.oha.data.datasets[0], '--oha'); set(charts.oha.data.datasets[1], '--ref');
+  charts.oha.options.elements.point.borderColor = css('--surface');
+  for (const c of Object.values(charts)) {
+    for (const ax of Object.values(c.options.scales)) {
+      ax.grid = {color: css('--grid')}; ax.ticks.color = css('--text-2'); ax.title.color = css('--text-2');
+    }
+    c.options.plugins.tooltip.backgroundColor = dark ? '#e9ebf5' : '#161a2e';
+    c.options.plugins.tooltip.titleColor = c.options.plugins.tooltip.bodyColor = dark ? '#161a2e' : '#fff';
+    c.update('none');
+  }
+  for (const d of dots) d.el.setAttribute('stroke', css('--surface'));
+}
 
 /* ---------------- charts ---------------- */
 Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
-Chart.defaults.color = css('--text-2');
-Chart.defaults.borderColor = css('--grid');
+const fillOf = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 function baseOpts(yTitle) {
   return {
     animation: false, responsive: true, maintainAspectRatio: false,
     interaction: {mode: 'index', intersect: false},
-    plugins: {legend: {display: false}, tooltip: {backgroundColor: '#161a2e', padding: 10, cornerRadius: 8,
+    plugins: {legend: {display: false}, tooltip: {padding: 10, cornerRadius: 8,
       callbacks: {label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}`}}},
     scales: {
-      x: {type: 'linear', title: {display: true, text: 'seconds since lab start'}, ticks: {maxTicksLimit: 8}, grid: {color: css('--grid')}},
-      y: {beginAtZero: true, suggestedMax: 10, title: {display: true, text: yTitle}, ticks: {precision: 0, callback: v => fmt(v)}, grid: {color: css('--grid')}},
+      x: {type: 'linear', title: {display: true, text: 'seconds since lab start'}, ticks: {maxTicksLimit: 8}},
+      y: {beginAtZero: true, suggestedMax: 10, title: {display: true, text: yTitle}, ticks: {precision: 0, callback: v => fmt(v)}},
     },
     elements: {point: {radius: 0, hoverRadius: 4}, line: {borderWidth: 2, tension: 0.25}},
   };
 }
-const fillOf = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const charts = {
   rate: new Chart($('c-rate'), {type: 'line', data: {datasets: [
-    {label: 'sim sent /s', data: [], borderColor: css('--sim'), backgroundColor: fillOf(css('--sim'), .08), fill: 'origin'},
-    {label: 'ingest accepted /s', data: [], borderColor: css('--ingest'), backgroundColor: fillOf(css('--ingest'), .06), fill: 'origin'}]},
-    options: baseOpts('events / s')}),
+    {label: 'sim sent /s', data: [], fill: 'origin'}, {label: 'ingest accepted /s', data: [], fill: 'origin'}]}, options: baseOpts('events / s')}),
   lag: new Chart($('c-lag'), {type: 'line', data: {datasets: [
-    {label: 'lag ms', data: [], borderColor: css('--warn'), backgroundColor: fillOf(css('--warn'), .12), fill: 'origin'}]},
-    options: baseOpts('ms')}),
+    {label: 'sim lag ms', data: [], fill: 'origin'}, {label: 'd2 queue', data: []}]}, options: baseOpts('ms  /  events waiting')}),
   oha: new Chart($('c-oha'), {type: 'line', data: {labels: [], datasets: [
-    {label: 'measured req/s', data: [], borderColor: css('--oha'), backgroundColor: css('--oha'), tension: 0},
-    {label: "Little's Law req/s", data: [], borderColor: css('--ref'), backgroundColor: css('--ref'), borderDash: [5, 4], tension: 0}]},
+    {label: 'measured req/s', data: [], tension: 0}, {label: "Little's Law req/s", data: [], borderDash: [5, 4], tension: 0}]},
     options: (() => { const o = baseOpts('requests / s');
-      o.scales.x = {type: 'category', title: {display: true, text: 'concurrent connections'}, grid: {color: css('--grid')}};
-      o.elements.point = {radius: 5, hoverRadius: 7, borderWidth: 2, borderColor: '#fff'}; return o; })()}),
+      o.scales.x = {type: 'category', title: {display: true, text: 'concurrent connections'}, ticks: {}};
+      o.elements.point = {radius: 5, hoverRadius: 7, borderWidth: 2}; return o; })()}),
 };
 
-/* ---------------- flow animation ----------------
-   Dots are a picture of the measured rates, not the real events: at thousands of events/s,
-   one dot stands for N events (shown in the legend). Fates (ok / failed / rejected) are drawn
-   in the same proportions the sim measured in the last few seconds. */
-const NS = 'http://www.w3.org/2000/svg';
-const layer = $('particles');
-const paths = {};
-for (const id of ['e-read', 'e-post', 'e-oha', 'e-fail']) { const p = $(id); paths[id] = {el: p, len: p.getTotalLength()}; }
-const at = (id, f) => paths[id].el.getPointAtLength(Math.max(0, Math.min(1, f)) * paths[id].len);
-const flow = {sim: 0, ok: 0, fail: 0, rej: 0, oha: 0, ingestUp: false, perDot: 1, acc: {read: 0, post: 0, oha: 0}};
-let dots = [];
-function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); for (const m of [1, 2, 5, 10]) if (m * p >= x) return m * p; return 10 * p; }
-function spawn(kind) {
-  const c = document.createElementNS(NS, 'circle');
-  c.setAttribute('r', kind === 'read' ? 3.5 : 5);
-  c.setAttribute('stroke', '#fff'); c.setAttribute('stroke-width', 1.5);
-  let color = css('--sim'), fate = 'ok';
-  if (kind === 'read') color = css('--file');
-  if (kind === 'oha') color = css('--oha');
-  if (kind === 'post') {
-    const r = Math.random(), tot = Math.max(flow.sim, 1);
-    if (r < flow.fail / tot) fate = 'fail'; else if (r < (flow.fail + flow.rej) / tot) fate = 'rej';
+/* ---------------- flow diagram, built from pipeline.json ---------------- */
+const G = {x0: 12, colW: 232, w: 152, rows: [{top: 56, h: 104}, {top: 206, h: 66}]};
+let geo = {};   // node id -> {x, y, w, h, cx, cy}
+let edges = []; // {spec, el, len, active, future}
+let failPath = null, failLen = 0;
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function colorOf(n) { return n.color ? `var(--${n.color})` : 'var(--future)'; }
+function renderFlow() {
+  const svg = $('flow'); svg.innerHTML = '';
+  el('defs', {}, svg).innerHTML = `<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--edge)"/></marker>`;
+  geo = {};
+  for (const n of pipe.nodes) {
+    const r = G.rows[n.row || 0];
+    const x = G.x0 + n.col * G.colW;
+    geo[n.id] = {x, y: r.top, w: G.w, h: r.h, cx: x + G.w / 2, cy: r.top + r.h / 2, row: n.row || 0, col: n.col};
   }
-  c.setAttribute('fill', color);
-  layer.appendChild(c);
-  dots.push({el: c, kind, fate, t: 0, speed: kind === 'read' ? 2.2 : 0.9 + Math.random() * 0.25, phase: 0});
+  const byId = Object.fromEntries(pipe.nodes.map(n => [n.id, n]));
+  const edgeLayer = el('g', {}, svg), labelLayer = el('g', {}, svg), nodeLayer = el('g', {}, svg);
+  edges = [];
+  failPath = null;
+  for (const [i, e] of pipe.edges.entries()) {
+    const a = geo[e.from], b = geo[e.to];
+    if (!a || !b) continue;
+    let d;
+    if (a.row === b.row && b.col === a.col + 1) d = `M${a.x + a.w},${a.cy} L${b.x},${b.cy}`;
+    else if (a.row === b.row) { const top = a.y - 34; d = `M${a.x + a.w},${a.cy - 30} C${a.x + a.w + 70},${top} ${b.x - 70},${top} ${b.x},${b.cy - 30}`; }
+    else d = `M${a.x + a.w},${a.cy} C${a.x + a.w + 120},${a.cy} ${b.x - 110},${b.cy + 30} ${b.x},${b.cy + 30}`;
+    const future = !!(byId[e.from].future || byId[e.to].future);
+    const p = el('path', {d, class: 'edge' + (future ? ' future' : '')}, edgeLayer);
+    if (!future && e.to !== 'file') p.setAttribute('marker-end', 'url(#arrow)');
+    const len = p.getTotalLength(), mid = p.getPointAtLength(len / 2);
+    const rate = el('text', {class: 'rate', x: mid.x, y: mid.y - 9, 'text-anchor': 'middle', fill: colorOf(byId[e.from])}, labelLayer, '');
+    const lab = e.label ? el('text', {class: 'small', x: mid.x, y: mid.y + 17, 'text-anchor': 'middle'}, labelLayer, e.label) : null;
+    edges.push({spec: e, el: p, len, rateEl: rate, labEl: lab, future, color: colorOf(byId[e.from]), acc: 0, active: true});
+  }
+  // failed bucket under the target of the fates edges
+  const fe = edges.find(x => x.spec.fates);
+  if (fe) {
+    const t = geo[fe.spec.to], bx = t.x - 70, by = G.rows[1].top + 4;
+    failPath = {bx, by};
+    const g = el('g', {}, nodeLayer);
+    el('rect', {x: bx - 55, y: by, width: 110, height: 52, rx: 10, fill: 'var(--crit-soft)', stroke: 'var(--crit)', 'stroke-width': 1.5, 'stroke-opacity': .5}, g);
+    el('text', {class: 'small', x: bx, y: by + 20, 'text-anchor': 'middle', style: 'fill:var(--crit);font-weight:700'}, g, '✗ failed');
+    el('text', {class: 'small', id: 'v-fail', x: bx, y: by + 38, 'text-anchor': 'middle'}, g, '0');
+  }
+  for (const n of pipe.nodes) {
+    const q = geo[n.id], c = colorOf(n);
+    const g = el('g', {id: 'g-' + n.id, class: n.future ? 'future' : ''}, nodeLayer);
+    el('rect', {id: 'r-' + n.id, class: 'nodebox', x: q.x, y: q.y, width: q.w, height: q.h, rx: 14,
+                fill: `color-mix(in srgb, ${c} 13%, var(--surface))`, stroke: c}, g);
+    const compact = q.h < 80;
+    el('text', {class: 'title', x: q.cx, y: q.y + 22, 'text-anchor': 'middle'}, g, n.label);
+    if (!compact) el('text', {class: 'big', id: 'v-' + n.id, x: q.cx, y: q.y + 50, 'text-anchor': 'middle'}, g, n.big || (n.future ? '' : '—'));
+    el('text', {class: 'small', id: 's-' + n.id, x: q.cx, y: q.y + (compact ? 44 : 70), 'text-anchor': 'middle'}, g, n.future ? (n.sub || '') : (n.sub || ''));
+    if (n.future) el('text', {class: 'small', x: q.cx, y: q.y + 88, 'text-anchor': 'middle'}, g, n.future);
+    if (n.builtin === 'd2' || n.builtin === 'sim') {    // a backlog bar: d2 queue / sim lag
+      el('rect', {x: q.x + 18, y: q.y + q.h - 18, width: q.w - 36, height: 6, rx: 3, fill: 'var(--surface)'}, g);
+      el('rect', {id: 'bar-' + n.id, x: q.x + 18, y: q.y + q.h - 18, width: 0, height: 6, rx: 3, fill: 'var(--warn)'}, g);
+    }
+    if (n.builtin === 'ingest' || n.process || n.stats_url) {   // UP / DOWN badge
+      el('rect', {id: 'b-' + n.id, x: q.x + q.w - 46, y: q.y - 10, width: 52, height: 18, rx: 9, fill: 'var(--text-3)'}, g);
+      el('text', {id: 'bt-' + n.id, class: 'badge', x: q.x + q.w - 20, y: q.y + 3, 'text-anchor': 'middle'}, g, '…');
+    }
+  }
+  el('g', {id: 'particles'}, svg);
+  renderGenericControls();
+}
+function renderGenericControls() {
+  document.querySelectorAll('.gen-card').forEach(x => x.remove());
+  for (const n of pipe.nodes.filter(n => n.process)) {
+    const card = document.createElement('div');
+    card.className = 'card accent gen-card'; card.style.setProperty('--c', colorOf(n));
+    card.innerHTML = `<h2></h2><div class="row">
+      <button class="go" style="--c:${colorOf(n)}">▶ Start</button><button>Stop (SIGTERM)</button><button class="danger">☠ kill -9</button></div>
+      <p class="hint"></p>`;
+    card.querySelector('h2').textContent = n.label;
+    card.querySelector('.hint').textContent = '$ ' + n.process.cmd.join(' ');
+    const [s, t, k] = card.querySelectorAll('button');
+    s.onclick = () => post(`/api/proc/${n.id}/start`); t.onclick = () => post(`/api/proc/${n.id}/term`); k.onclick = () => post(`/api/proc/${n.id}/kill`);
+    $('controls').appendChild(card);
+  }
+}
+
+/* ---------------- particles ----------------
+   Dots picture the measured rates, not individual events: at thousands of events/s one dot
+   stands for N events (shown in the legend). Failed/rejected dots appear in the proportions the
+   sender measured over the last few seconds. */
+let dots = [], flowRates = {}, perDot = 1;
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); for (const m of [1, 2, 5, 10]) if (m * p >= x) return m * p; return 10 * p; }
+function spawn(edge) {
+  const layer = $('particles'); if (!layer) return;
+  let fate = 'ok';
+  if (edge.spec.fates) {
+    const tot = Math.max(flowRates.http || 0, 1), r = Math.random();
+    if (r < (flowRates.fail || 0) / tot) fate = 'fail'; else if (r < ((flowRates.fail || 0) + (flowRates.rej || 0)) / tot) fate = 'rej';
+  }
+  const c = el('circle', {r: 4.5, fill: edge.color, stroke: css('--surface'), 'stroke-width': 1.5}, layer);
+  dots.push({el: c, edge, fate, t: 0, speed: 0.8 + Math.random() * 0.25, turned: false, from: null});
+}
+function edgeRate(e) {
+  const k = e.spec.rate;
+  if (!k || e.future || !e.active) return 0;
+  return flowRates[k] !== undefined ? flowRates[k] : (flowRates.gen?.[k] || 0);
 }
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  const rate = (r) => r / flow.perDot;
-  for (const [k, r] of [['read', flow.sim], ['post', flow.sim], ['oha', flow.oha]]) {
-    flow.acc[k] += dt * rate(r);
-    let n = Math.floor(flow.acc[k]); flow.acc[k] -= n;
-    n = Math.min(n, 6);                        // never flood the DOM
-    while (n-- > 0) spawn(k);
+  for (const e of edges) {
+    e.acc += dt * edgeRate(e) / perDot;
+    let n = Math.min(Math.floor(e.acc), 6); e.acc -= Math.floor(e.acc);
+    while (n-- > 0) spawn(e);
   }
-  const alive = [];
+  const keep = [];
   for (const d of dots) {
     d.t += dt * d.speed;
-    let p, done = false;
-    if (d.kind === 'read') { p = at('e-read', d.t); done = d.t >= 1; }
-    else if (d.kind === 'oha') { p = at('e-oha', d.t); done = d.t >= 1; }
-    else if (d.fate === 'fail' && d.t > 0.5) {     // drop out of the HTTP edge into the failed bucket
-      if (!d.phase) { d.phase = 1; d.el.setAttribute('fill', css('--crit')); }
-      p = at('e-fail', (d.t - 0.5) * 2); done = d.t >= 1;
-    } else if (d.fate === 'rej' && d.t > 1) {      // bounce back from ingest
-      if (!d.phase) { d.phase = 1; d.el.setAttribute('fill', css('--warn')); }
-      p = at('e-post', 1 - (d.t - 1) * 1.2); done = d.t >= 1.35;
-      d.el.setAttribute('opacity', Math.max(0, 1 - (d.t - 1) * 2.8));
-    } else { p = at('e-post', d.t); done = d.fate === 'ok' && d.t >= 1; }
-    if (done) { d.el.remove(); if (d.kind !== 'read' && d.fate === 'ok') pulse(); continue; }
-    d.el.setAttribute('cx', p.x); d.el.setAttribute('cy', p.y);
-    alive.push(d);
+    const e = d.edge;
+    let x, y, done = false;
+    if (d.fate === 'fail' && d.t > 0.6 && failPath) {           // fall out of the edge into the failed bucket
+      if (!d.turned) { d.turned = true; d.el.setAttribute('fill', css('--crit')); const p = e.el.getPointAtLength(0.6 * e.len); d.from = p; }
+      const f = Math.min(1, (d.t - 0.6) / 0.5);
+      x = d.from.x + (failPath.bx - d.from.x) * f; y = d.from.y + (failPath.by + 8 - d.from.y) * f * f;
+      done = f >= 1;
+    } else if (d.fate === 'rej' && d.t > 1) {                    // bounce back from the target
+      if (!d.turned) { d.turned = true; d.el.setAttribute('fill', css('--warn')); }
+      const p = e.el.getPointAtLength(Math.max(0, 1 - (d.t - 1) * 1.2) * e.len); x = p.x; y = p.y;
+      d.el.setAttribute('opacity', Math.max(0, 1 - (d.t - 1) * 2.8)); done = d.t >= 1.35;
+    } else {
+      const p = e.el.getPointAtLength(Math.min(1, d.t) * e.len); x = p.x; y = p.y;
+      done = d.t >= 1;
+      if (done && d.fate === 'ok') pulse(e.spec.to);
+    }
+    if (done) { d.el.remove(); continue; }
+    d.el.setAttribute('cx', x); d.el.setAttribute('cy', y);
+    keep.push(d);
   }
-  dots = alive;
+  dots = keep;
   requestAnimationFrame(frame);
 }
-let pulseUntil = 0;
-function pulse() { pulseUntil = performance.now() + 120; }
-setInterval(() => { $('r-ingest').setAttribute('stroke-width', performance.now() < pulseUntil ? 4 : 2); }, 60);
-requestAnimationFrame(frame);
+const pulses = {};
+function pulse(id) { pulses[id] = performance.now() + 120; }
+setInterval(() => { for (const id in geo) { const r = $('r-' + id); if (r && !r.closest('.future')) r.setAttribute('stroke-width', performance.now() < (pulses[id] || 0) ? 4 : 2); } }, 60);
 
+/* ---------------- per-tick updates ---------------- */
+function rates(pts) {      // average per-second deltas over the last 3 samples
+  const n = Math.min(3, pts.length - 1);
+  const z = {sim_sent: 0, http: 0, ok: 0, fail: 0, rej: 0, ingest: 0, oha: 0, gen: {}};
+  if (n < 1) return z;
+  const a = pts[pts.length - 1 - n], b = pts[pts.length - 1], dt = (b.t - a.t) || 1;
+  const d = k => Math.max(0, (b[k] - a[k]) / dt);
+  const r = {sim_sent: d('sim_sent'), ok: d('sim_acc'), fail: d('sim_failed'), rej: d('sim_rej'), ingest: d('ingest_accepted'), gen: {}};
+  r.http = r.ok + r.fail + r.rej;
+  r.oha = b.oha_up ? Math.max(0, r.ingest - r.ok) : 0;
+  if (!b.sim_up && r.sim_sent < 1) { r.sim_sent = r.http = r.ok = r.fail = r.rej = 0; }
+  for (const [id, st] of Object.entries(b.gen || {}))
+    for (const [f, v] of Object.entries(st)) if (a.gen?.[id]?.[f] !== undefined) r.gen[`${id}.${f}`] = Math.max(0, (v - a.gen[id][f]) / dt);
+  return r;
+}
+function setText(id, t) { const e = $(id); if (e) e.textContent = t; }
+function setBadge(id, up) {
+  const b = $('b-' + id); if (!b) return;
+  b.setAttribute('fill', up ? css('--good') : css('--crit')); setText('bt-' + id, up ? 'UP' : 'DOWN');
+}
 function updateFlow(s, r) {
-  flow.sim = r.sim; flow.fail = r.fail; flow.rej = r.rej; flow.oha = r.oha; flow.ingestUp = s.procs.ingest;
-  flow.perDot = Math.max(1, niceStep(Math.max(r.sim, r.oha, 1) / 30));
-  $('per-dot').textContent = flow.perDot === 1 ? 'each dot = 1 event' : `each dot ≈ ${fmt(flow.perDot)} events`;
-  $('l-post').textContent = r.sim ? `${fmt(r.sim)} events/s` : (s.procs.sim ? 'starting…' : 'idle');
-  $('l-oha').textContent = r.oha ? `${fmt(r.oha)} req/s` : '';
-  $('v-sim').textContent = fmt(s.sim.sent);
-  $('v-sim2').textContent = s.procs.sim ? `sent · lag ${fmt(s.sim.lag)} ms` : 'idle';
-  $('lagbar').setAttribute('width', s.procs.sim ? Math.min(120, Math.log10(1 + s.sim.lag) * 30) : 0);
-  $('r-sim').setAttribute('stroke-width', s.procs.sim ? 3 : 2);
-  $('v-oha').textContent = s.procs.oha ? 'running' : 'idle';
-  $('r-oha').setAttribute('opacity', s.procs.oha ? 1 : .55);
-  $('v-ingest').textContent = s.ingest ? fmt(s.ingest.accepted) : '—';
-  $('v-ingest2').textContent = s.ingest ? `accepted · ${fmt(s.ingest.rejected)} rejected` : 'accepted';
-  $('v-ingest3').textContent = s.ingest ? `pid ${s.ingest.pid}` : (s.external ? 'port used by another process' : 'stopped');
-  $('b-ingest').setAttribute('fill', s.procs.ingest ? css('--good') : css('--crit'));
-  $('bt-ingest').textContent = s.procs.ingest ? 'UP' : 'DOWN';
-  $('r-ingest').setAttribute('fill', s.procs.ingest ? css('--ingest-soft') : '#f1f2f6');
-  $('v-fail').textContent = fmt(s.sim.failed) + ' this run';
+  flowRates = r;
+  const sender = s.procs.sim || s.procs.d2 ? s.sender : val('sender');
+  for (const e of edges) {
+    e.active = !e.spec.mode || e.spec.mode === sender;
+    e.el.classList.toggle('off', !e.active);
+    if (e.labEl) e.labEl.style.opacity = e.active ? 1 : .25;
+    const v = edgeRate(e);
+    e.rateEl.textContent = e.future || !e.active ? '' : (v ? `${fmt(v)}/s` : '');
+  }
+  for (const n of pipe.nodes) { const g = $('g-' + n.id); if (g && !n.future) g.classList.toggle('off', !!n.mode && n.mode !== sender); }
+  perDot = Math.max(1, niceStep(Math.max(r.sim_sent, r.http, r.oha, 1) / 30));
+  setText('per-dot', perDot === 1 ? 'each dot = 1 event' : `each dot ≈ ${fmt(perDot)} events`);
+
+  const running = s.procs.sim || s.procs.d2;
+  for (const n of pipe.nodes) {
+    if (n.future) continue;
+    if (n.builtin === 'sim') {
+      setText('v-sim', fmt(s.sim.sent));
+      setText('s-sim', running ? `sent · lag ${fmt(s.sim.lag)} ms` : 'idle');
+      const bar = $('bar-sim'); if (bar) bar.setAttribute('width', running ? Math.min(G.w - 36, Math.log10(1 + s.sim.lag) * 30) : 0);
+    } else if (n.builtin === 'd2') {
+      const on = s.procs.d2;
+      setText('v-d2', on ? fmt(s.sim.accepted) : '—');
+      setText('s-d2', on ? `202s · queue ${s.sim.queued}/${s.d2_queue}` : (sender === 'd2' ? 'ready' : 'not used: sender is python'));
+      const bar = $('bar-d2'); if (bar) { bar.setAttribute('width', on ? (G.w - 36) * s.sim.queued / s.d2_queue : 0); bar.setAttribute('fill', css('--pool')); }
+    } else if (n.builtin === 'ingest') {
+      setText('v-ingest', s.ingest ? fmt(s.ingest.accepted) : '—');
+      setText('s-ingest', s.ingest ? `accepted · ${fmt(s.ingest.rejected)} rejected` : (s.external ? 'port used by another process' : 'stopped'));
+      setBadge('ingest', s.procs.ingest);
+    } else if (n.builtin === 'oha') {
+      setText('s-oha', s.procs.oha ? 'running' : 'idle');
+      const g = $('g-oha'); if (g) g.style.opacity = s.procs.oha ? 1 : .55;
+    } else if (n.stats_url || n.process) {             // generic component from pipeline.json
+      const st = s.generic[n.id];
+      setText('v-' + n.id, st && n.primary ? fmt(st[n.primary]) : (st ? 'up' : '—'));
+      const compact = (n.row || 0) > 0;     // compact nodes have no big number: put the primary counter first
+      const others = st ? Object.entries(st).filter(([k, v]) => (compact || k !== n.primary) && typeof v === 'number')
+        .sort(([k]) => (k === n.primary ? -1 : 1)).slice(0, 2).map(([k, v]) => `${k} ${fmt(v)}`).join(' · ') : (n.sub || '');
+      setText('s-' + n.id, others);
+      setBadge(n.id, !!st || !!s.procs[n.id]);
+    }
+  }
+  setText('v-fail', fmt(s.sim.failed) + ' this run');
 }
 
 /* ---------------- verdict ---------------- */
@@ -451,63 +564,58 @@ function verdict(r) {
   if (!r.exact) return ['unknown', 'Unknown: ingest was killed', 'kill -9 lost the in-memory counter, so events accepted after the last scrape (≤ 1 s) are uncounted. Only a durable record (the ledger) can answer this.'];
   if (r.oha_during) return ['unknown', 'Unknown: load test ran during this run', 'oha traffic was counted by ingest too, so the totals are mixed.'];
   const d = r.ingest_received - r.sim_accepted;
-  if (d === 0) return ['good', `Match: ${fmt(r.sim_accepted)} = ${fmt(r.ingest_received)}`, `Every 202 the sim got is in ingest's count. ${fmt(r.failed)} events failed and were not retried.`];
+  const ab = r.abandoned ? ` ${fmt(r.abandoned)} were abandoned in the d2 queue.` : '';
+  if (d === 0) return ['good', `Match: ${fmt(r.sim_accepted)} = ${fmt(r.ingest_received)}`, `Every 202 the sender got is in ingest's count. ${fmt(r.failed)} events failed and were not retried.${ab}`];
   return ['bad', `Mismatch: ingest ${d > 0 ? 'has ' + fmt(d) + ' more' : 'is missing ' + fmt(-d)}`,
-          d > 0 ? 'Ingest counted events the sim thinks failed: the reply was lost, not the request.' : 'The sim got 202s that ingest never counted.'];
+          d > 0 ? 'Ingest counted events the sender thinks failed: the reply was lost, not the request.' : 'The sender got 202s that ingest never counted.'];
 }
 
 /* ---------------- poll ---------------- */
-function rates(pts) {          // average per-second deltas over the last 3 samples
-  const n = Math.min(3, pts.length - 1);
-  if (n < 1) return {sim: 0, ok: 0, fail: 0, rej: 0, ingest: 0, oha: 0};
-  const a = pts[pts.length - 1 - n], b = pts[pts.length - 1], dt = (b.t - a.t) || 1;
-  const d = k => Math.max(0, (b[k] - a[k]) / dt);
-  const r = {sim: d('sim_sent'), ok: d('sim_acc'), fail: d('sim_failed'), rej: d('sim_rej'), ingest: d('ingest_accepted')};
-  r.oha = b.oha_up ? Math.max(0, r.ingest - r.ok) : 0;
-  if (!b.sim_up && r.sim < 1) { r.sim = r.ok = r.fail = r.rej = 0; }
-  return r;
-}
-
 async function tick() {
   let s;
-  try { s = await (await fetch('/api/state?since=' + logSeq)).json(); } catch { return; }
+  try { s = await (await fetch(`/api/state?since=${logSeq}&pv=${pipeVersion}`)).json(); } catch { return; }
+  lastState = s;
+  if (s.pipeline) {
+    pipe = s.pipeline; pipeVersion = String(s.pipeline.version);
+    if (pipe.error) flash('pipeline.json: ' + pipe.error);
+    renderFlow(); renderPills();
+  }
+  if (!pipe) return;
   for (const [k, on] of Object.entries(s.procs)) {
-    $('p-' + k).classList.toggle('on', on);
-    $('p-' + k + '-t').textContent = on ? 'running' : (k === 'oha' ? 'idle' : 'stopped');
+    const d = $('p-' + k); if (!d) continue;
+    d.classList.toggle('on', on); setText('p-' + k + '-t', on ? 'running' : (k === 'oha' ? 'idle' : 'stopped'));
   }
   if (s.external && !s.procs.ingest) { $('banner').textContent = s.external + '. Stop it, then press Start here.'; $('banner').style.display = 'block'; }
 
   const r = rates(s.samples);
   updateFlow(s, r);
 
-  const run = s.run || s.runs[0];
-  const sm = s.sim;
-  $('t-sent').textContent = fmt(sm.sent);
-  $('t-rate').textContent = s.procs.sim ? fmt(r.sim) + ' events/s now' : 'idle';
-  $('t-acc').textContent = fmt(sm.accepted); $('t-rej').textContent = 'rejected ' + fmt(sm.rejected);
-  $('t-fail').textContent = fmt(sm.failed);
-  $('t-lag').textContent = fmt(sm.lag) + ' ms';
-  $('t-recv').textContent = run ? fmt(run.ingest_received) : '0';
-  $('t-total').textContent = 'ingest total ' + fmt(s.ingest ? s.ingest.accepted : 0) + (s.ingest ? ` · pid ${s.ingest.pid}` : '');
+  const run = s.run || s.runs[0], sm = s.sim;
+  setText('t-sent', fmt(sm.sent));
+  setText('t-rate', s.procs.sim ? fmt(r.sim_sent) + ' events/s now' : 'idle');
+  setText('t-acc', fmt(sm.accepted)); setText('t-rej', 'rejected ' + fmt(sm.rejected));
+  setText('t-fail', fmt(sm.failed)); setText('t-ab', sm.abandoned ? `${fmt(sm.abandoned)} abandoned in d2 queue` : 'network error / ingest down');
+  setText('t-lag', fmt(sm.lag) + ' ms');
+  setText('t-recv', run ? fmt(run.ingest_received) : '0');
+  setText('t-total', 'ingest total ' + fmt(s.ingest ? s.ingest.accepted : 0) + (s.ingest ? ` · pid ${s.ingest.pid}` : ''));
 
   if (s.run) {
     const d = s.run.ingest_received - s.run.sim_accepted;
-    setCheck('idle', `Run in progress: sim got ${fmt(s.run.sim_accepted)} × 202, ingest counted ${fmt(s.run.ingest_received)}`,
+    setCheck('idle', `Run in progress: sender got ${fmt(s.run.sim_accepted)} × 202, ingest counted ${fmt(s.run.ingest_received)}`,
              s.run.oha_during ? 'oha traffic is landing in ingest too, so these totals are mixed: this run will be marked unknown.'
                               : `A difference of ${fmt(d)} while running is normal: the two are sampled at different moments. Judge at the end.`);
-  } else if (s.runs.length) { setCheck(...verdict(s.runs[0])); }
+  } else if (s.runs.length) setCheck(...verdict(s.runs[0]));
 
-  const pts = s.samples, rs = [], ri = [], lag = [];
+  const pts = s.samples, rs = [], ri = [], lag = [], qd = [];
   for (let i = 1; i < pts.length; i++) {
     const dt = pts[i].t - pts[i - 1].t || 1;
     rs.push({x: pts[i].t, y: Math.max(0, (pts[i].sim_sent - pts[i - 1].sim_sent) / dt)});
     ri.push({x: pts[i].t, y: Math.max(0, (pts[i].ingest_accepted - pts[i - 1].ingest_accepted) / dt)});
-    lag.push({x: pts[i].t, y: pts[i].lag});
+    lag.push({x: pts[i].t, y: pts[i].lag}); qd.push({x: pts[i].t, y: pts[i].queued || 0});
   }
   const win = 180;
   charts.rate.data.datasets[0].data = rs.slice(-win); charts.rate.data.datasets[1].data = ri.slice(-win);
-  charts.lag.data.datasets[0].data = lag.slice(-win);
-
+  charts.lag.data.datasets[0].data = lag.slice(-win); charts.lag.data.datasets[1].data = qd.slice(-win);
   const by = {};
   for (const o of [...s.oha_runs].reverse()) by[o.conc] = o;
   const cs = Object.keys(by).map(Number).sort((a, b) => a - b);
@@ -518,28 +626,41 @@ async function tick() {
 
   $('oha-empty').style.display = s.oha_runs.length ? 'none' : 'block';
   $('oha-rows').innerHTML = s.oha_runs.map(o => `<tr><td>${o.conc}</td><td>${fmt(o.rps)}</td><td>${o.avg_ms.toFixed(3)}</td><td>${o.p99_ms.toFixed(3)}</td><td>${fmt(o.little_rps)}</td><td>${Object.entries(o.codes).map(([k, v]) => k + ': ' + fmt(v)).join(', ') || Object.keys(o.errors).join(', ')}</td></tr>`).join('');
-
   $('run-empty').style.display = s.runs.length ? 'none' : 'block';
   $('run-rows').innerHTML = s.runs.map((x, i) => {
     const [kind, title] = verdict(x);
-    const mark = {good: '✓', bad: '✗', unknown: '?'}[kind];
-    const color = {good: '--good', bad: '--crit', unknown: '--warn'}[kind];
-    return `<tr><td>#${s.runs.length - i}</td><td>${x.rate ? fmt(x.rate) + '/s' : 'max'}</td><td>${fmt(x.start)}…${fmt(x.start + x.sent - 1)}</td><td>${fmt(x.sent)}</td><td>${fmt(x.sim_accepted)}</td><td>${fmt(x.ingest_received)}</td><td>${fmt(x.failed)}</td><td style="text-align:left"><span style="color:var(${color});font-weight:800">${mark}</span> ${title}</td></tr>`;
+    const mark = {good: '✓', bad: '✗', unknown: '?'}[kind], color = {good: '--good', bad: '--crit', unknown: '--warn'}[kind];
+    const snd = x.sender === 'd2' ? `d2 × ${x.workers}` : 'python';
+    return `<tr><td>#${s.runs.length - i}</td><td>${snd}</td><td>${x.rate ? fmt(x.rate) + '/s' : 'max'}</td><td>${fmt(x.start)}…${fmt(x.start + x.sent - 1)}</td><td>${fmt(x.sent)}</td><td>${fmt(x.sim_accepted)}</td><td>${fmt(x.ingest_received)}</td><td>${fmt(x.failed)}</td><td style="text-align:left"><span style="color:var(${color});font-weight:800">${mark}</span> ${title}</td></tr>`;
   }).join('');
 
   if (s.logs.length) {
-    const el = $('log'), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
-    const srcColor = {sim: 'var(--sim)', ingest: 'var(--ingest)', oha: 'var(--oha)', lab: 'var(--text-2)'};
+    const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+    const colorFor = src => { const n = pipe.nodes.find(n => n.id === src || n.builtin === src); return n ? colorOf(n) : 'var(--text-2)'; };
     for (const [seq, t, src, line] of s.logs) {
       const div = document.createElement('div');
-      div.innerHTML = `<span class="t">${t.toFixed(1).padStart(7)}</span>  <span class="src" style="color:${srcColor[src] || 'inherit'}">${src.padEnd(6)}</span> `;
+      div.innerHTML = `<span class="t">${t.toFixed(1).padStart(7)}</span>  <span class="src" style="color:${colorFor(src)}">${src.padEnd(8)}</span> `;
       div.appendChild(document.createTextNode(line));
-      el.appendChild(div); logSeq = seq;
+      box.appendChild(div); logSeq = seq;
     }
-    while (el.childNodes.length > 400) el.removeChild(el.firstChild);
-    if (atBottom) el.scrollTop = el.scrollHeight;
+    while (box.childNodes.length > 400) box.removeChild(box.firstChild);
+    if (atBottom) box.scrollTop = box.scrollHeight;
   }
 }
+function renderPills() {
+  const box = $('pills'), theme = $('theme');
+  box.querySelectorAll('.pill').forEach(p => p.remove());
+  const ids = ['sim', 'd2', 'ingest', 'oha', ...pipe.nodes.filter(n => n.process).map(n => n.id)];
+  for (const id of ids) {
+    const n = pipe.nodes.find(n => n.id === id || n.builtin === id);
+    const span = document.createElement('span'); span.className = 'pill';
+    span.innerHTML = `<span class="dot" id="p-${id}"></span><b></b> <span id="p-${id}-t">stopped</span>`;
+    span.querySelector('b').textContent = n ? n.label.replace(/ \(.*\)/, '') : id;
+    box.insertBefore(span, theme);
+  }
+}
+applyTheme();
+requestAnimationFrame(frame);
 tick();
 setInterval(tick, 1000);
 </script>

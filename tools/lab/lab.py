@@ -2,9 +2,10 @@
 
     python3 tools/lab/lab.py            # then open http://localhost:8800
 
-Standard library only. It runs the real binaries (ingest, detector-sim, oha) as child
-processes, scrapes ingest's GET /stats and the sim's stderr once per second, and serves
-index.html plus a small JSON API. It is a teaching tool, not part of the pipeline.
+Standard library only. It runs the real binaries (ingest, detector-sim, d2, oha, and anything
+declared in pipeline.json) as child processes, scrapes JSON counters (GET /stats) and the sim's
+and d2's stderr once per second, and serves index.html plus a small JSON API.
+It is a teaching tool, not part of the pipeline.
 """
 
 import json
@@ -23,13 +24,17 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+PIPELINE = HERE / "pipeline.json"
 INGEST_DIR = ROOT / "ingest"
 INGEST_BIN = INGEST_DIR / "bin" / "ingest"
+D2_DIR = ROOT / "drills" / "d2"
+D2_BIN = D2_DIR / "bin" / "d2"
 SIM_DIR = ROOT / "detector-sim"
 SIM_PY = SIM_DIR / ".venv" / "bin" / "python"
 INGEST_PORT = int(os.environ.get("INGEST_PORT", "8090"))
 LAB_PORT = int(os.environ.get("LAB_PORT", "8800"))
 INGEST_URL = f"http://localhost:{INGEST_PORT}"
+D2_QUEUE = 100
 
 # A valid v1 event for load tests (oha sends the same body every time).
 OHA_BODY = json.dumps({
@@ -38,16 +43,37 @@ OHA_BODY = json.dumps({
               {"pt": 16.3, "eta": 0.35, "phi": 2.54, "charge": -1}],
 }, separators=(",", ":"))
 
-SIM_LINE = re.compile(
-    r"sent=([\d,]+) rate=[\d,]+/s max_lag=([\d.]+)ms"
-    r" accepted=([\d,]+) rejected=([\d,]+) failed=([\d,]+)")
-SIM_DONE = re.compile(
-    r"done: sent=([\d,]+) .* accepted=([\d,]+) rejected=([\d,]+) failed=([\d,]+)")
+# sim stderr. The accepted/rejected/failed part only exists when the sim POSTs itself (--url).
+SIM_LINE = re.compile(r"sent=([\d,]+) rate=[\d,]+/s max_lag=([\d.]+)ms"
+                      r"(?: accepted=([\d,]+) rejected=([\d,]+) failed=([\d,]+))?")
+SIM_DONE = re.compile(r"done: sent=([\d,]+) .*?/s\)"
+                      r"(?: accepted=([\d,]+) rejected=([\d,]+) failed=([\d,]+))?")
+D2_LINE = re.compile(r"accepted=(\d+) \(\+\d+/s\) rejected=(\d+) failed=(\d+) queued=(\d+)")
+D2_DONE = re.compile(r"done: workers=\d+ read=(\d+) accepted=(\d+) rejected=(\d+) failed=(\d+) abandoned=(\d+)")
 INGEST_FINAL = re.compile(r"final: accepted=(\d+) rejected=(\d+)")
 
 
 def num(s):
-    return int(s.replace(",", ""))
+    return int(s.replace(",", "")) if s else 0
+
+
+def port_busy(port):
+    with socket.socket() as s:
+        s.settimeout(0.2)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def alive(p):
+    return p is not None and p.poll() is None
+
+
+def go_build(src_dir, out, log):
+    log("lab", f"building {src_dir.relative_to(ROOT)} (go build)")
+    b = subprocess.run(["go", "build", "-o", str(out), "."], cwd=src_dir, capture_output=True, text=True)
+    if b.returncode:
+        log("lab", b.stderr)
+        return f"go build of {src_dir.relative_to(ROOT)} failed, see log"
+    return None
 
 
 class Lab:
@@ -57,20 +83,27 @@ class Lab:
         self.logs = deque(maxlen=400)       # (seq, t, source, line)
         self.log_seq = 0
         self.samples = deque(maxlen=900)    # one per second: 15 minutes of history
-        self.ingest = None                  # Popen
-        self.sim = None                     # Popen
-        self.oha = None                     # Popen
-        self.ingest_live = None             # last /stats answer
+        self.ingest = self.sim = self.d2 = self.oha = None
+        self.generic = {}                   # node id -> Popen, for pipeline.json "process" nodes
+        self.generic_stats = {}             # node id -> last JSON from its stats_url
+        self.ingest_live = None             # last /stats answer from ingest
         self.ingest_closed = 0              # accepted, summed over ingest processes that ended
-        self.ingest_exact = True            # False once an ingest died without a final count
-        self.sim_now = {"sent": 0, "accepted": 0, "rejected": 0, "failed": 0, "lag": 0.0}
-        self.sim_total_prev = 0             # sent by finished sim runs (keeps the chart continuous)
-        self.sim_acc_prev = self.sim_rej_prev = self.sim_failed_prev = 0
+        self._ingest_final = None
+        self.cur = self._zero()             # counters of the current sim run
+        self.prev = self._zero()            # summed over finished runs (keeps charts continuous)
+        self.sender = "python"
         self.run = None                     # the sim run in progress
         self.runs = deque(maxlen=20)        # finished sim runs, newest first
         self.oha_runs = deque(maxlen=30)
-        self.external = None                # message if something else owns the ingest port
+        self.external = None
+        self._pipe_mtime = 0
+        self.pipeline = {}
         threading.Thread(target=self._sampler, daemon=True).start()
+
+    @staticmethod
+    def _zero():
+        return {"sent": 0, "accepted": 0, "rejected": 0, "failed": 0, "lag": 0.0,
+                "queued": 0, "abandoned": 0}
 
     # ---------- helpers ----------
     def log(self, source, line):
@@ -78,39 +111,48 @@ class Lab:
             self.log_seq += 1
             self.logs.append((self.log_seq, round(time.time() - self.t0, 1), source, line.rstrip()))
 
-    def _pump(self, proc, source, parse=None):
-        for raw in proc.stderr:
+    def _pump(self, stream, source, parse=None):
+        for raw in stream:
             line = raw.decode(errors="replace")
             self.log(source, line)
             if parse:
                 parse(line)
 
-    @staticmethod
-    def alive(p):
-        return p is not None and p.poll() is None
+    def load_pipeline(self):
+        try:
+            m = PIPELINE.stat().st_mtime
+            if m != self._pipe_mtime:
+                self.pipeline = json.loads(PIPELINE.read_text())
+                self.pipeline["version"] = m
+                self._pipe_mtime = m
+        except (OSError, json.JSONDecodeError) as e:
+            self.pipeline = {"nodes": [], "edges": [], "error": str(e), "version": -1}
+        return self.pipeline
+
+    def node(self, nid):
+        return next((n for n in self.load_pipeline().get("nodes", []) if n["id"] == nid), None)
 
     def ingest_total(self):
-        live = self.ingest_live["accepted"] if self.ingest_live and self.alive(self.ingest) else 0
+        # ingest_live stays set after the process dies, until _watch_ingest moves its count into
+        # ingest_closed (under the lock). So the total never dips and jumps back: no fake spikes.
+        live = self.ingest_live["accepted"] if self.ingest_live else 0
         return self.ingest_closed + live
 
     # ---------- ingest ----------
     def start_ingest(self):
-        if self.alive(self.ingest):
+        if alive(self.ingest):
             return "ingest is already running"
         if port_busy(INGEST_PORT):
             return (f"port {INGEST_PORT} is used by another process (your own `go run`?). "
                     f"Stop it first: lab-managed ingest needs the port.")
-        self.log("lab", "building ingest (go build)")
-        b = subprocess.run(["go", "build", "-o", str(INGEST_BIN), "."], cwd=INGEST_DIR,
-                           capture_output=True, text=True)
-        if b.returncode:
-            self.log("lab", b.stderr)
-            return "go build failed, see log"
+        err = go_build(INGEST_DIR, INGEST_BIN, self.log)
+        if err:
+            return err
         self.ingest_live = None
         self.ingest = subprocess.Popen([str(INGEST_BIN), "-addr", f":{INGEST_PORT}"],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         proc = self.ingest
-        threading.Thread(target=self._pump, args=(proc, "ingest", self._ingest_line),
+        threading.Thread(target=self._pump, args=(proc.stderr, "ingest", self._ingest_line),
                          daemon=True).start()
         threading.Thread(target=self._watch_ingest, args=(proc,), daemon=True).start()
         return None
@@ -132,7 +174,6 @@ class Lab:
             else:                                         # killed: only the last scrape is known
                 last = self.ingest_live["accepted"] if self.ingest_live else 0
                 self.ingest_closed += last
-                self.ingest_exact = False
                 if self.run:
                     self.run["exact"] = False
                 note = (f"ingest died (code {code}) without a final count; using last scrape "
@@ -141,76 +182,107 @@ class Lab:
         self.log("lab", note)
 
     def stop_ingest(self, sig):
-        if not self.alive(self.ingest):
+        if not alive(self.ingest):
             return "ingest is not running"
         self.log("lab", f"sending {sig.name} to ingest (pid {self.ingest.pid})")
         self.ingest.send_signal(sig)
         return None
 
-    # ---------- sim ----------
-    def start_sim(self, rate, start, limit):
-        if self.alive(self.sim):
-            return "sim is already running"
+    # ---------- sim (+ optional d2 pool) ----------
+    def start_sim(self, rate, start, limit, sender, workers):
+        if alive(self.sim) or alive(self.d2):
+            return "a sim run is already going"
         if not SIM_PY.exists():
             return "detector-sim/.venv missing: run `uv sync` in detector-sim/"
-        cmd = [str(SIM_PY), "sim.py", "--rate", str(rate), "--start", str(start),
-               "--url", f"{INGEST_URL}/events"]
+        if sender == "d2":
+            err = go_build(D2_DIR, D2_BIN, self.log)
+            if err:
+                return err
+        cmd = [str(SIM_PY), "sim.py", "--rate", str(rate), "--start", str(start)]
         if limit:
             cmd += ["--limit", str(limit)]
+        if sender == "python":
+            cmd += ["--url", f"{INGEST_URL}/events"]
         with self.lock:
-            self.sim_total_prev += self.sim_now["sent"]
-            self.sim_acc_prev += self.sim_now["accepted"]
-            self.sim_rej_prev += self.sim_now["rejected"]
-            self.sim_failed_prev += self.sim_now["failed"]
-            self.sim_now = {"sent": 0, "accepted": 0, "rejected": 0, "failed": 0, "lag": 0.0}
-            self.run = {"rate": rate, "start": start, "limit": limit, "t_start": time.time(),
+            for k in ("sent", "accepted", "rejected", "failed"):
+                self.prev[k] += self.cur[k]
+            self.cur = self._zero()
+            self.sender = sender
+            self.run = {"rate": rate, "start": start, "limit": limit, "sender": sender,
+                        "workers": workers if sender == "d2" else 1, "t_start": time.time(),
                         "ingest_base": self.ingest_total(), "exact": True, "oha_during": False}
-        self.log("lab", "$ " + " ".join(cmd[1:]))
-        self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE)
-        threading.Thread(target=self._pump, args=(self.sim, "sim", self._sim_line),
-                         daemon=True).start()
-        threading.Thread(target=self._watch_sim, args=(self.sim,), daemon=True).start()
+        if sender == "d2":
+            self.log("lab", "$ " + " ".join(cmd[1:]) + f" | d2 -workers {workers}")
+            self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.d2 = subprocess.Popen([str(D2_BIN), "-workers", str(workers), "-queue", str(D2_QUEUE),
+                                        "-url", f"{INGEST_URL}/events"],
+                                       stdin=self.sim.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self.sim.stdout.close()          # d2 now owns the read end; sim gets SIGPIPE if d2 dies
+            threading.Thread(target=self._pump, args=(self.d2.stderr, "d2", self._d2_line), daemon=True).start()
+        else:
+            self.log("lab", "$ " + " ".join(cmd[1:]))
+            self.d2 = None
+            self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        threading.Thread(target=self._pump, args=(self.sim.stderr, "sim", self._sim_line), daemon=True).start()
+        threading.Thread(target=self._watch_sim, args=(self.sim, self.d2), daemon=True).start()
         return None
 
     def _sim_line(self, line):
-        m = SIM_LINE.search(line)
-        if m:
-            with self.lock:
-                self.sim_now = {"sent": num(m[1]), "lag": float(m[2]), "accepted": num(m[3]),
-                                "rejected": num(m[4]), "failed": num(m[5])}
-        m = SIM_DONE.search(line)
-        if m:
-            with self.lock:
-                self.sim_now.update(sent=num(m[1]), accepted=num(m[2]), rejected=num(m[3]),
-                                    failed=num(m[4]), lag=0.0)
+        m = SIM_LINE.search(line) or SIM_DONE.search(line)
+        if not m:
+            return
+        with self.lock:
+            if m.re is SIM_LINE:
+                self.cur["sent"], self.cur["lag"] = num(m[1]), float(m[2])
+                if m[3] is not None:
+                    self.cur.update(accepted=num(m[3]), rejected=num(m[4]), failed=num(m[5]))
+            else:
+                self.cur["sent"], self.cur["lag"] = num(m[1]), 0.0
+                if m[2] is not None:
+                    self.cur.update(accepted=num(m[2]), rejected=num(m[3]), failed=num(m[4]))
 
-    def _watch_sim(self, proc):
-        proc.wait()
+    def _d2_line(self, line):
+        m = D2_LINE.search(line)
+        if m:
+            with self.lock:
+                self.cur.update(accepted=int(m[1]), rejected=int(m[2]), failed=int(m[3]), queued=int(m[4]))
+        m = D2_DONE.search(line)
+        if m:
+            with self.lock:
+                self.cur.update(accepted=int(m[2]), rejected=int(m[3]), failed=int(m[4]),
+                                abandoned=int(m[5]), queued=0)
+
+    def _watch_sim(self, sim, d2):
+        sim.wait()
+        if d2 is not None:
+            d2.wait()                       # the pool drains the pipe after the sim ends
         time.sleep(1.5)                     # one more ingest scrape after the last request
         with self.lock:
             r, self.run = self.run, None
             if r is None:
                 return
-            r.update(t_end=time.time(), sent=self.sim_now["sent"],
-                     sim_accepted=self.sim_now["accepted"], rejected=self.sim_now["rejected"],
-                     failed=self.sim_now["failed"],
+            r.update(t_end=time.time(), sent=self.cur["sent"], sim_accepted=self.cur["accepted"],
+                     rejected=self.cur["rejected"], failed=self.cur["failed"],
+                     abandoned=self.cur["abandoned"],
                      ingest_received=self.ingest_total() - r["ingest_base"])
             self.runs.appendleft(r)
-        self.log("lab", f"sim run finished: sim says accepted={r['sim_accepted']}, "
+        self.log("lab", f"run finished: sender got accepted={r['sim_accepted']}, "
                         f"ingest received {r['ingest_received']}")
 
     def stop_sim(self):
-        if not self.alive(self.sim):
+        if not alive(self.sim) and not alive(self.d2):
             return "sim is not running"
-        self.sim.send_signal(signal.SIGINT)   # SIGINT: the sim prints its final summary
+        if alive(self.sim):
+            self.sim.send_signal(signal.SIGINT)   # sim prints its summary; d2 then sees EOF and drains
+        elif alive(self.d2):
+            self.d2.send_signal(signal.SIGINT)
         return None
 
     # ---------- oha ----------
     def start_oha(self, conc, seconds):
-        if self.alive(self.oha):
+        if alive(self.oha):
             return "a load test is already running"
-        if not self.alive(self.ingest) and not port_busy(INGEST_PORT):
+        if not port_busy(INGEST_PORT):
             return "nothing is listening on the ingest port"
         cmd = ["oha", "-z", f"{seconds}s", "-c", str(conc), "-m", "POST",
                "-H", "Content-Type: application/json", "-d", OHA_BODY,
@@ -220,8 +292,7 @@ class Lab:
                 self.run["oha_during"] = True
         self.log("lab", f"$ oha -z {seconds}s -c {conc} -m POST <valid event> {INGEST_URL}/events")
         self.oha = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        threading.Thread(target=self._watch_oha, args=(self.oha, conc, seconds),
-                         daemon=True).start()
+        threading.Thread(target=self._watch_oha, args=(self.oha, conc, seconds), daemon=True).start()
         return None
 
     def _watch_oha(self, proc, conc, seconds):
@@ -234,74 +305,107 @@ class Lab:
         s, p = d["summary"], d.get("latencyPercentiles", {})
         r = {"conc": conc, "seconds": seconds, "rps": s["requestsPerSec"],
              "avg_ms": (s.get("average") or 0) * 1e3, "p99_ms": (p.get("p99") or 0) * 1e3,
-             "codes": d.get("statusCodeDistribution", {}),
-             "errors": d.get("errorDistribution", {})}
+             "codes": d.get("statusCodeDistribution", {}), "errors": d.get("errorDistribution", {})}
         r["little_rps"] = conc / (r["avg_ms"] / 1e3) if r["avg_ms"] else 0
         with self.lock:
             self.oha_runs.appendleft(r)
-        self.log("oha", f"c={conc}: {r['rps']:,.0f} req/s, avg {r['avg_ms']:.3f} ms, "
-                        f"p99 {r['p99_ms']:.3f} ms, status {r['codes']}")
-        with self.lock:
             if self.run:
                 self.run["oha_during"] = True
+        self.log("oha", f"c={conc}: {r['rps']:,.0f} req/s, avg {r['avg_ms']:.3f} ms, "
+                        f"p99 {r['p99_ms']:.3f} ms, status {r['codes']}")
+
+    # ---------- generic components from pipeline.json ----------
+    def generic_action(self, nid, action):
+        n = self.node(nid)
+        if not n or "process" not in n:
+            return f"{nid}: no 'process' in pipeline.json"
+        p = self.generic.get(nid)
+        if action == "start":
+            if alive(p):
+                return f"{nid} is already running"
+            spec = n["process"]
+            cwd = ROOT / spec.get("cwd", ".")
+            self.log("lab", f"$ {' '.join(spec['cmd'])}   (in {cwd.relative_to(ROOT)})")
+            try:
+                p = subprocess.Popen(spec["cmd"], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            except OSError as e:
+                return f"{nid}: {e}"
+            self.generic[nid] = p
+            threading.Thread(target=self._pump, args=(p.stdout, nid), daemon=True).start()
+            threading.Thread(target=lambda: self.log("lab", f"{nid} exited (code {p.wait()})"),
+                             daemon=True).start()
+            return None
+        if not alive(p):
+            return f"{nid} is not running"
+        p.send_signal(signal.SIGTERM if action == "term" else signal.SIGKILL)
+        return None
 
     # ---------- sampling ----------
+    def _scrape(self, url):
+        try:
+            with urlopen(url, timeout=0.5) as r:
+                return json.load(r)
+        except (OSError, ValueError):
+            return None
+
     def _sampler(self):
         while True:
             time.sleep(1.0)
-            stats = None
-            if self.alive(self.ingest):
-                try:
-                    with urlopen(f"{INGEST_URL}/stats", timeout=0.5) as r:
-                        stats = json.load(r)
-                except (OSError, ValueError):
-                    stats = None
+            ingest_stats = self._scrape(f"{INGEST_URL}/stats") if alive(self.ingest) else None
+            gen = {}
+            for n in self.load_pipeline().get("nodes", []):
+                if n.get("stats_url") and not n.get("builtin"):
+                    st = self._scrape(n["stats_url"])
+                    if st is not None:
+                        gen[n["id"]] = st
             with self.lock:
-                if stats:
-                    self.ingest_live = stats
-                self.external = (None if self.alive(self.ingest) or not port_busy(INGEST_PORT)
-                                 else f"port {INGEST_PORT} is in use by a process the lab "
-                                      f"didn't start")
+                # only accept a scrape from the ingest process that is running now (not a stale
+                # answer from one that died while we were scraping it)
+                if ingest_stats and alive(self.ingest) and ingest_stats.get("pid") == self.ingest.pid:
+                    self.ingest_live = ingest_stats
+                self.generic_stats = gen
+                self.external = (None if alive(self.ingest) or not port_busy(INGEST_PORT)
+                                 else f"port {INGEST_PORT} is in use by a process the lab didn't start")
+                c, p = self.cur, self.prev
                 self.samples.append({
                     "t": round(time.time() - self.t0, 1),
-                    "sim_sent": self.sim_total_prev + self.sim_now["sent"],
-                    "sim_failed": self.sim_failed_prev + self.sim_now["failed"],
-                    "sim_acc": self.sim_acc_prev + self.sim_now["accepted"],
-                    "sim_rej": self.sim_rej_prev + self.sim_now["rejected"],
-                    "sim_up": self.alive(self.sim),
-                    "oha_up": self.alive(self.oha),
-                    "lag": self.sim_now["lag"] if self.alive(self.sim) else 0.0,
+                    "sim_sent": p["sent"] + c["sent"],
+                    "sim_acc": p["accepted"] + c["accepted"],
+                    "sim_rej": p["rejected"] + c["rejected"],
+                    "sim_failed": p["failed"] + c["failed"],
+                    "lag": c["lag"] if alive(self.sim) else 0.0,
+                    "queued": c["queued"] if alive(self.d2) else 0,
                     "ingest_accepted": self.ingest_total(),
-                    "ingest_up": self.alive(self.ingest),
+                    "sim_up": alive(self.sim) or alive(self.d2),
+                    "oha_up": alive(self.oha),
+                    "gen": {k: {f: v for f, v in st.items() if isinstance(v, (int, float))}
+                            for k, st in gen.items()},
                 })
 
-    def state(self, since):
+    def state(self, since, pipe_version):
+        pipe = self.load_pipeline()
         with self.lock:
             run = dict(self.run) if self.run else None
             if run:
-                run.update(sent=self.sim_now["sent"], sim_accepted=self.sim_now["accepted"],
-                           failed=self.sim_now["failed"], rejected=self.sim_now["rejected"],
+                run.update(sent=self.cur["sent"], sim_accepted=self.cur["accepted"],
+                           failed=self.cur["failed"], rejected=self.cur["rejected"],
                            ingest_received=self.ingest_total() - run["ingest_base"])
             return {
-                "procs": {"ingest": self.alive(self.ingest), "sim": self.alive(self.sim),
-                          "oha": self.alive(self.oha)},
-                "ingest": self.ingest_live, "ingest_exact": self.ingest_exact,
-                "external": self.external, "sim": self.sim_now,
+                "procs": {"ingest": alive(self.ingest), "sim": alive(self.sim), "d2": alive(self.d2),
+                          "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},
+                "sender": self.sender, "d2_queue": D2_QUEUE,
+                "ingest": self.ingest_live, "external": self.external, "sim": dict(self.cur),
+                "generic": self.generic_stats,
                 "run": run, "runs": list(self.runs), "oha_runs": list(self.oha_runs),
                 "samples": list(self.samples),
                 "logs": [l for l in self.logs if l[0] > since],
+                "pipeline": pipe if str(pipe.get("version")) != pipe_version else None,
             }
 
     def shutdown(self):
-        for p in (self.sim, self.oha, self.ingest):
-            if self.alive(p):
+        for p in (self.sim, self.d2, self.oha, self.ingest, *self.generic.values()):
+            if alive(p):
                 p.send_signal(signal.SIGINT if p is self.sim else signal.SIGTERM)
-
-
-def port_busy(port):
-    with socket.socket() as s:
-        s.settimeout(0.2)
-        return s.connect_ex(("127.0.0.1", port)) == 0
 
 
 LAB = Lab()
@@ -320,23 +424,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/" or self.path.startswith("/index.html"):
+        path, _, query = self.path.partition("?")
+        q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
+        if path in ("/", "/index.html"):
             body = (HERE / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif self.path.startswith("/api/state"):
-            since = int(self.path.partition("since=")[2] or 0)
-            self._json(LAB.state(since))
-        elif self.path == "/img/offline":
-            img = ROOT / "docs" / "img" / "dimuon_offline.png"
-            body = img.read_bytes() if img.exists() else b""
-            self.send_response(200 if body else 404)
-            self.send_header("Content-Type", "image/png")
-            self.end_headers()
-            self.wfile.write(body)
+        elif path == "/api/state":
+            self._json(LAB.state(int(q.get("since", 0)), q.get("pv", "")))
         else:
             self._json({"error": "not found"}, 404)
 
@@ -350,16 +448,20 @@ class Handler(BaseHTTPRequestHandler):
             "/api/ingest/start": lambda: LAB.start_ingest(),
             "/api/ingest/term": lambda: LAB.stop_ingest(signal.SIGTERM),
             "/api/ingest/kill": lambda: LAB.stop_ingest(signal.SIGKILL),
-            "/api/sim/start": lambda: LAB.start_sim(float(args.get("rate", 1000)),
-                                                    int(args.get("start", 0)),
-                                                    int(args.get("limit") or 0)),
+            "/api/sim/start": lambda: LAB.start_sim(float(args.get("rate", 1000)), int(args.get("start", 0)),
+                                                    int(args.get("limit") or 0),
+                                                    "d2" if args.get("sender") == "d2" else "python",
+                                                    max(1, int(args.get("workers", 8)))),
             "/api/sim/stop": lambda: LAB.stop_sim(),
-            "/api/oha": lambda: LAB.start_oha(int(args.get("conc", 1)),
-                                              int(args.get("seconds", 5))),
+            "/api/oha": lambda: LAB.start_oha(int(args.get("conc", 1)), int(args.get("seconds", 5))),
         }
-        if self.path not in routes:
+        m = re.fullmatch(r"/api/proc/([\w-]+)/(start|term|kill)", self.path)
+        if m:
+            err = LAB.generic_action(m[1], m[2])
+        elif self.path in routes:
+            err = routes[self.path]()
+        else:
             return self._json({"error": "not found"}, 404)
-        err = routes[self.path]()
         if err:
             LAB.log("lab", err)
         self._json({"error": err}, 400 if err else 200)

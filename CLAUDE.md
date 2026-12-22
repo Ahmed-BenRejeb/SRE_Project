@@ -67,6 +67,17 @@ let him make it.
 **Keep steps small.** One step from `NOW.md` at a time, ending with something that runs. Don't
 generate the whole pipeline in one go. He has to absorb each piece.
 
+**Every new component goes into the lab dashboard in the same step** (`tools/lab/`, run with
+`just lab`). Ahmed wants to see each thing he adds working. When a step adds or changes a component:
+- Give the service a `GET /stats` endpoint returning its counters as JSON (ingest is the
+  example), until step 12 adds Prometheus `/metrics`.
+- Add it to `tools/lab/pipeline.json`: a node (turn a `future` node into a real one), its edges,
+  a `process` command so the lab can start/stop/kill it, `stats_url`, and `primary`. The lab
+  draws the node, animates events along its edges, and adds Start / Stop / kill -9 buttons.
+- If the component needs special controls or a new chart, extend `tools/lab/lab.py` and
+  `index.html`, and add a line to the page's Experiments list.
+- Test it in the lab before calling the step done, and screenshot it if anything looks off.
+
 **Debugging and failure tickets** (Arc 1+): these are his interview stories, so the default is to
 ask for his hypothesis first (one line is fine), then dig in together. You may run diagnostics,
 but say what each command shows and why you ran it. If he says "just tell me", tell him, then
