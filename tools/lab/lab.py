@@ -65,6 +65,7 @@ class Lab:
         self.ingest_exact = True            # False once an ingest died without a final count
         self.sim_now = {"sent": 0, "accepted": 0, "rejected": 0, "failed": 0, "lag": 0.0}
         self.sim_total_prev = 0             # sent by finished sim runs (keeps the chart continuous)
+        self.sim_acc_prev = self.sim_rej_prev = self.sim_failed_prev = 0
         self.run = None                     # the sim run in progress
         self.runs = deque(maxlen=20)        # finished sim runs, newest first
         self.oha_runs = deque(maxlen=30)
@@ -158,6 +159,9 @@ class Lab:
             cmd += ["--limit", str(limit)]
         with self.lock:
             self.sim_total_prev += self.sim_now["sent"]
+            self.sim_acc_prev += self.sim_now["accepted"]
+            self.sim_rej_prev += self.sim_now["rejected"]
+            self.sim_failed_prev += self.sim_now["failed"]
             self.sim_now = {"sent": 0, "accepted": 0, "rejected": 0, "failed": 0, "lag": 0.0}
             self.run = {"rate": rate, "start": start, "limit": limit, "t_start": time.time(),
                         "ingest_base": self.ingest_total(), "exact": True, "oha_during": False}
@@ -261,7 +265,11 @@ class Lab:
                 self.samples.append({
                     "t": round(time.time() - self.t0, 1),
                     "sim_sent": self.sim_total_prev + self.sim_now["sent"],
-                    "sim_failed": self.sim_now["failed"],
+                    "sim_failed": self.sim_failed_prev + self.sim_now["failed"],
+                    "sim_acc": self.sim_acc_prev + self.sim_now["accepted"],
+                    "sim_rej": self.sim_rej_prev + self.sim_now["rejected"],
+                    "sim_up": self.alive(self.sim),
+                    "oha_up": self.alive(self.oha),
                     "lag": self.sim_now["lag"] if self.alive(self.sim) else 0.0,
                     "ingest_accepted": self.ingest_total(),
                     "ingest_up": self.alive(self.ingest),
