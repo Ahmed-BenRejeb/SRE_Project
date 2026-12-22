@@ -1,0 +1,178 @@
+// D2: a worker pool. Reads one event per line on stdin and POSTs each one to ingest,
+// using N goroutines that share one job channel.
+//
+//	cd detector-sim && uv run sim.py --rate 0 --limit 300000 2>/dev/null \
+//	  | go run ../drills/d2 -workers 8 -url http://localhost:8090/events
+//
+// The shape (one producer, a bounded channel, N workers, a WaitGroup, a context) is the
+// standard Go concurrency pattern; step 7's Kafka producer uses the same ideas internally.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// counters is shared by all workers. Every field is atomic: many goroutines add to them at once.
+type counters struct {
+	read     atomic.Int64 // lines taken from stdin
+	accepted atomic.Int64 // 202
+	rejected atomic.Int64 // 4xx
+	failed   atomic.Int64 // network error, 5xx, or cancelled mid-request
+}
+
+// racyCounters is the WRONG version, kept on purpose for the -racy flag:
+// plain ints incremented from many goroutines. `go run -race . -racy` reports it,
+// and without -race the final count silently comes out too low.
+type racyCounters struct{ accepted int64 }
+
+func main() {
+	url := flag.String("url", "http://localhost:8090/events", "ingest endpoint")
+	workers := flag.Int("workers", 4, "number of goroutines sending in parallel")
+	queue := flag.Int("queue", 100, "job channel capacity (the buffer between reader and workers)")
+	timeout := flag.Duration("timeout", 0, "cancel everything after this long, e.g. 10s (0 = no limit)")
+	idle := flag.Int("idle-per-host", -1, "kept-alive connections per host (-1 = same as workers; Go's default is 2)")
+	racy := flag.Bool("racy", false, "also count with an unsynchronized counter (demo for -race)")
+	flag.Parse()
+	if *idle < 0 {
+		*idle = *workers
+	}
+
+	// ctx is cancelled by Ctrl-C / SIGTERM, or by -timeout. Every goroutine watches it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+	}
+
+	// One client shared by all workers: it owns the connection pool.
+	// MaxIdleConnsPerHost defaults to 2. With more than 2 workers, the extra connections are
+	// closed after each request and reopened for the next one (new TCP handshake every time).
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        *idle,
+			MaxIdleConnsPerHost: *idle,
+		},
+	}
+
+	var c counters
+	var rc racyCounters
+	jobs := make(chan []byte, *queue) // bounded: when full, the reader blocks (backpressure)
+
+	// ---- producer: stdin -> jobs ----
+	go func() {
+		defer close(jobs) // closing tells the workers "no more jobs": their range loops end
+		sc := bufio.NewScanner(os.Stdin)
+		sc.Buffer(make([]byte, 64*1024), 1<<20)
+		for sc.Scan() {
+			// Scanner reuses its buffer for the next line, so copy before handing it off.
+			// Sharing that buffer with a worker would be a data race too.
+			line := append([]byte(nil), sc.Bytes()...)
+			c.read.Add(1)
+			select {
+			case jobs <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	// ---- workers: jobs -> HTTP ----
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < *workers; i++ {
+		wg.Add(1) // Add before `go`, never inside the goroutine: Wait could run first
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case line, ok := <-jobs:
+					if !ok {
+						return // channel closed and empty: all work done
+					}
+					code := send(ctx, client, *url, line)
+					switch {
+					case code == http.StatusAccepted:
+						c.accepted.Add(1)
+						if *racy {
+							rc.accepted++ // DATA RACE: read-modify-write from many goroutines
+						}
+					case code >= 400 && code < 500:
+						c.rejected.Add(1)
+					default:
+						c.failed.Add(1)
+					}
+				}
+			}
+		}()
+	}
+
+	// ---- reporter ----
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		var last int64
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				a := c.accepted.Load()
+				log.Printf("accepted=%d (+%d/s) rejected=%d failed=%d queued=%d",
+					a, a-last, c.rejected.Load(), c.failed.Load(), len(jobs))
+				last = a
+			}
+		}
+	}()
+
+	wg.Wait() // every worker has returned
+	close(done)
+	elapsed := time.Since(start).Seconds()
+
+	read, acc, rej, fail := c.read.Load(), c.accepted.Load(), c.rejected.Load(), c.failed.Load()
+	abandoned := read - acc - rej - fail // read from stdin, never sent: left in the channel on cancel
+	fmt.Fprintf(os.Stderr, "done: workers=%d read=%d accepted=%d rejected=%d failed=%d abandoned=%d in %.1fs (%.0f/s)\n",
+		*workers, read, acc, rej, fail, abandoned, elapsed, float64(acc)/elapsed)
+	if ctx.Err() != nil {
+		fmt.Fprintf(os.Stderr, "stopped early: %v\n", context.Cause(ctx))
+	}
+	if *racy {
+		fmt.Fprintf(os.Stderr, "racy counter says accepted=%d (atomic says %d, lost %d increments)\n",
+			rc.accepted, acc, acc-rc.accepted)
+	}
+}
+
+// send POSTs one event and returns the status code, or 0 on a network error / cancellation.
+func send(ctx context.Context, client *http.Client, url string, body []byte) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	// Read the body to the end and close it, or the connection can't be reused.
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
