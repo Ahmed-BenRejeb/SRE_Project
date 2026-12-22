@@ -17,7 +17,7 @@ One JSON object per collision. It is the same at every hop: detector-sim → ing
 | `sent_at_ns` | int64 | Unix time in nanoseconds, stamped by detector-sim right before sending |
 | `muons` | list | 0 or more muons. `len(muons)` replaces the file's `nMuon` |
 | `muons[].pt` | float | Transverse momentum, GeV, > 0 |
-| `muons[].eta` | float | Pseudorapidity (direction along the beam). CMS muons: about −2.4 … 2.4 |
+| `muons[].eta` | float | Pseudorapidity (direction along the beam). Not range-limited: real muons in this file reach η = ±9.3 |
 | `muons[].phi` | float | Azimuthal angle around the beam, −π … π |
 | `muons[].charge` | int | +1 or −1 |
 
@@ -51,3 +51,7 @@ with `jq` and `rpk`. At 100× it's a candidate for Avro/Protobuf plus compressio
 Unknown `v` · missing or wrongly typed field · `event_id < 0` · `charge ∉ {−1, +1}` · `pt ≤ 0` · `phi` outside
 [−π, π] · NaN or infinity anywhere. An event with 0 muons is **valid**: the detector really
 recorded it, and the trigger will simply not select it.
+
+Accept, don't reject: **unknown fields** (they may be a newer optional field, see `v`), `eta` of any
+finite value, and `phi` up to ±π plus float32 rounding. Measured on 5M real events, an `eta` limit of
+±2.5 would drop 7,303 real events and a `phi` limit of ±3.14 would drop 5,867.

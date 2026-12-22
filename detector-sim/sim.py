@@ -7,9 +7,11 @@ Usage:
   uv run sim.py --rate 1000                 # 1000 events/s, forever until the file ends
   uv run sim.py --rate 0 --limit 100000     # as fast as possible, first 100k events
   uv run sim.py --start 5000 --limit 10     # replay event_ids 5000..5009
+  uv run sim.py --rate 1000 --url http://localhost:8090/events   # POST to ingest instead
 """
 
 import argparse
+import http.client
 import sys
 import time
 from pathlib import Path
@@ -17,6 +19,7 @@ from pathlib import Path
 import awkward as ak
 import numpy as np
 import uproot
+from urllib.parse import urlsplit
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "Run2012BC_DoubleMuParked_Muons.root"
 DATASET = "cms2012bc_dimu"
@@ -43,21 +46,80 @@ def encode_chunk(chunk, first_id):
         yield f"{prefix}{first_id + i},\"sent_at_ns\":", f',"muons":[{body}]}}\n'
 
 
+class StdoutSink:
+    """Writes each event as a line on stdout."""
+
+    def __init__(self, paced):
+        self.out = sys.stdout
+        if paced:
+            # Paced: flush every line, so an event is visible downstream the moment it is "sent".
+            # Unpaced (--rate 0): keep the default 8 KB block buffer for throughput.
+            self.out.reconfigure(line_buffering=True)
+
+    def send(self, line):
+        self.out.write(line)
+
+    def stats(self):
+        return ""
+
+    def close(self):
+        self.out.flush()
+
+
+class HttpSink:
+    """POSTs each event to ingest over one persistent (keep-alive) HTTP connection.
+
+    Synchronous: the next event is not sent until the previous response arrives, so a slow
+    ingest slows the sim down (backpressure), exactly like the pipe did.
+    No retries: a failure is counted, never hidden. Retrying is T02's problem (duplicates).
+    """
+
+    def __init__(self, url):
+        u = urlsplit(url)
+        self.host, self.port, self.path = u.hostname, u.port or 80, u.path or "/"
+        self.conn = None
+        self.accepted = self.rejected = self.failed = 0
+
+    def send(self, line):
+        try:
+            if self.conn is None:
+                self.conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+            self.conn.request("POST", self.path, body=line.encode(),
+                              headers={"Content-Type": "application/json"})
+            resp = self.conn.getresponse()
+            resp.read()                    # drain the body, or keep-alive can't reuse the socket
+            if resp.status == 202:
+                self.accepted += 1
+            elif 400 <= resp.status < 500:
+                self.rejected += 1
+            else:
+                self.failed += 1
+        except (OSError, http.client.HTTPException):
+            self.failed += 1               # refused, reset, timeout: the event is NOT delivered
+            if self.conn is not None:
+                self.conn.close()
+            self.conn = None               # reconnect on the next event
+
+    def stats(self):
+        return f" accepted={self.accepted:,} rejected={self.rejected:,} failed={self.failed:,}"
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rate", type=float, default=1000, help="events/s; 0 = as fast as possible")
     ap.add_argument("--start", type=int, default=0, help="first event_id (file entry)")
     ap.add_argument("--limit", type=int, default=None, help="number of events to send")
     ap.add_argument("--step", default="10 MB", help="chunk size read from the file")
+    ap.add_argument("--url", default=None, help="POST each event here instead of printing it")
     args = ap.parse_args()
 
     tree = uproot.open(DATA)["Events"]
     stop = tree.num_entries if args.limit is None else min(tree.num_entries, args.start + args.limit)
-    out = sys.stdout
-    if args.rate > 0:
-        # Paced: flush every line, so an event is visible downstream the moment it is "sent".
-        # Unpaced (--rate 0): keep the default 8 KB block buffer for throughput.
-        out.reconfigure(line_buffering=True)
+    sink = HttpSink(args.url) if args.url else StdoutSink(paced=args.rate > 0)
     interval_ns = int(1e9 / args.rate) if args.rate > 0 else 0
 
     sent = 0
@@ -83,17 +145,17 @@ def main():
                         time.sleep((due - now) / 1e9)
                     else:
                         max_lag_ms = max(max_lag_ms, (now - due) / 1e6)
-                out.write(f"{head}{time.time_ns()}{tail}")   # wall clock: crosses machines
+                sink.send(f"{head}{time.time_ns()}{tail}")   # wall clock: crosses machines
                 sent += 1
 
                 now = time.monotonic_ns()
                 if now >= next_report:
                     elapsed = (now - t0) / 1e9
-                    print(f"sent={sent:,} rate={sent / elapsed:,.0f}/s max_lag={max_lag_ms:.1f}ms",
-                          file=sys.stderr, flush=True)
+                    print(f"sent={sent:,} rate={sent / elapsed:,.0f}/s max_lag={max_lag_ms:.1f}ms"
+                          f"{sink.stats()}", file=sys.stderr, flush=True)
                     next_report = now + 1_000_000_000
                     max_lag_ms = 0.0
-        out.flush()
+        sink.close()
     except BrokenPipeError:            # e.g. piped into `head`; not an error
         sys.stderr.close()
         return
@@ -102,7 +164,7 @@ def main():
     elapsed = (time.monotonic_ns() - t0) / 1e9 if t0 else 0.0
     last = args.start + sent - 1
     print(f"done: sent={sent:,} event_id {args.start}..{last} in {elapsed:.1f}s "
-          f"({sent / max(elapsed, 1e-9):,.0f}/s)", file=sys.stderr, flush=True)
+          f"({sent / max(elapsed, 1e-9):,.0f}/s){sink.stats()}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
