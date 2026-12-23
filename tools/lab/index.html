@@ -228,12 +228,12 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
   <section class="grid g2">
     <div class="card">
       <h2>Load test: throughput vs connections</h2>
-      <div class="legend"><span><i style="background:var(--oha)"></i>measured req/s</span><span><i class="dash"></i>Little's Law: connections ÷ avg latency</span></div>
+      <div class="legend"><span><i style="background:var(--oha)"></i>measured req/s</span><span><i class="dash"></i>Little's Law check: connections ÷ avg latency (matches by construction in a closed loop)</span></div>
       <div class="chart-wrap"><canvas id="c-oha" aria-label="Load test throughput against number of connections"></canvas></div>
     </div>
     <div class="card scroll">
       <h2>Load tests</h2>
-      <table><thead><tr><th>conn</th><th>req/s</th><th>avg ms</th><th>p99 ms</th><th>Little's Law</th><th>status codes</th></tr></thead>
+      <table><thead><tr><th>conn</th><th>req/s</th><th>vs perfect scaling</th><th>avg ms</th><th>p99 ms</th><th>Little's Law</th><th>status codes</th></tr></thead>
       <tbody id="oha-rows"></tbody></table>
       <div class="empty" id="oha-empty">No load tests yet.</div>
     </div>
@@ -625,7 +625,8 @@ async function tick() {
   for (const c of Object.values(charts)) c.update('none');
 
   $('oha-empty').style.display = s.oha_runs.length ? 'none' : 'block';
-  $('oha-rows').innerHTML = s.oha_runs.map(o => `<tr><td>${o.conc}</td><td>${fmt(o.rps)}</td><td>${o.avg_ms.toFixed(3)}</td><td>${o.p99_ms.toFixed(3)}</td><td>${fmt(o.little_rps)}</td><td>${Object.entries(o.codes).map(([k, v]) => k + ': ' + fmt(v)).join(', ') || Object.keys(o.errors).join(', ')}</td></tr>`).join('');
+  const one = by[1] ? by[1].rps : null;   // efficiency = measured / (connections × the 1-connection rate)
+  $('oha-rows').innerHTML = s.oha_runs.map(o => `<tr><td>${o.conc}</td><td>${fmt(o.rps)}</td><td>${one ? Math.round(100 * o.rps / (o.conc * one)) + '%' : 'run c=1 first'}</td><td>${o.avg_ms.toFixed(3)}</td><td>${o.p99_ms.toFixed(3)}</td><td>${fmt(o.little_rps)}</td><td>${Object.entries(o.codes).map(([k, v]) => k + ': ' + fmt(v)).join(', ') || Object.keys(o.errors).join(', ')}</td></tr>`).join('');
   $('run-empty').style.display = s.runs.length ? 'none' : 'block';
   $('run-rows').innerHTML = s.runs.map((x, i) => {
     const [kind, title] = verdict(x);
