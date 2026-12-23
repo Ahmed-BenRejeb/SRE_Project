@@ -67,6 +67,45 @@ def alive(p):
     return p is not None and p.poll() is None
 
 
+PROM_LINE = re.compile(r'^([a-zA-Z_:][\w:]*)(?:\{([^}]*)\})?\s+(\S+)')
+
+
+def parse_prom(text):
+    """Prometheus text format -> list of (name, {label: value}, float). Comments skipped."""
+    out = []
+    for line in text.splitlines():
+        if not line or line[0] == "#":
+            continue
+        m = PROM_LINE.match(line)
+        if m:
+            labels = dict(re.findall(r'(\w+)="([^"]*)"', m[2] or ""))
+            try:
+                out.append((m[1], labels, float(m[3])))
+            except ValueError:
+                pass
+    return out
+
+
+def kafka_view(samples, topic):
+    """Per-partition high watermarks and per-group committed offsets for one topic (Redpanda metrics)."""
+    parts, groups, produced, fetched = {}, {}, 0, 0
+    for name, lb, v in samples:
+        if lb.get("redpanda_topic") != topic:
+            continue
+        if name == "redpanda_kafka_max_offset":
+            parts[int(lb["redpanda_partition"])] = int(v)
+        elif name == "redpanda_kafka_consumer_group_committed_offset":
+            groups.setdefault(lb["redpanda_group"], {})[int(lb["redpanda_partition"])] = int(v)
+        elif name == "redpanda_kafka_records_produced_total":
+            produced += int(v)
+        elif name == "redpanda_kafka_records_fetched_total":
+            fetched += int(v)
+    lag = {g: sum(max(0, hw - offs.get(p, 0)) for p, hw in parts.items()) for g, offs in groups.items()}
+    stats = {"messages": sum(parts.values()), "produced": produced, "fetched": fetched,
+             "partitions": len(parts), "groups": len(groups), "max_lag": max(lag.values(), default=0)}
+    return {"topic": topic, "partitions": parts, "groups": groups, "lag": lag}, stats
+
+
 def go_build(src_dir, out, log):
     log("lab", f"building {src_dir.relative_to(ROOT)} (go build)")
     b = subprocess.run(["go", "build", "-o", str(out), "."], cwd=src_dir, capture_output=True, text=True)
@@ -86,6 +125,7 @@ class Lab:
         self.ingest = self.sim = self.d2 = self.oha = None
         self.generic = {}                   # node id -> Popen, for pipeline.json "process" nodes
         self.generic_stats = {}             # node id -> last JSON from its stats_url
+        self.kafka = {}                     # node id -> {partitions, groups, lag} for "kafka" nodes
         self.ingest_live = None             # last /stats answer from ingest
         self.ingest_closed = 0              # accepted, summed over ingest processes that ended
         self._ingest_final = None
@@ -335,6 +375,16 @@ class Lab:
             threading.Thread(target=lambda: self.log("lab", f"{nid} exited (code {p.wait()})"),
                              daemon=True).start()
             return None
+        spec = n["process"]
+        custom = spec.get("stop_cmd" if action == "term" else "kill_cmd")
+        if custom:
+            # e.g. Docker: the container is a child of the Docker daemon, not of `docker run`,
+            # so signalling the client process would not reliably stop (and never kills) the container.
+            self.log("lab", "$ " + " ".join(custom))
+            r = subprocess.run(custom, capture_output=True, text=True)
+            if r.returncode:
+                return f"{nid}: {(r.stderr or r.stdout).strip()}"
+            return None
         if not alive(p):
             return f"{nid} is not running"
         p.send_signal(signal.SIGTERM if action == "term" else signal.SIGKILL)
@@ -352,9 +402,17 @@ class Lab:
         while True:
             time.sleep(1.0)
             ingest_stats = self._scrape(f"{INGEST_URL}/stats") if alive(self.ingest) else None
-            gen = {}
+            gen, kafka = {}, {}
             for n in self.load_pipeline().get("nodes", []):
-                if n.get("stats_url") and not n.get("builtin"):
+                if n.get("kafka"):
+                    k = n["kafka"]
+                    try:
+                        with urlopen(k["prom_url"], timeout=0.5) as r:
+                            view, st = kafka_view(parse_prom(r.read().decode()), k["topic"])
+                        gen[n["id"]], kafka[n["id"]] = st, view
+                    except (OSError, ValueError, KeyError):
+                        pass
+                elif n.get("stats_url") and not n.get("builtin"):
                     st = self._scrape(n["stats_url"])
                     if st is not None:
                         gen[n["id"]] = st
@@ -364,6 +422,7 @@ class Lab:
                 if ingest_stats and alive(self.ingest) and ingest_stats.get("pid") == self.ingest.pid:
                     self.ingest_live = ingest_stats
                 self.generic_stats = gen
+                self.kafka = kafka
                 self.external = (None if alive(self.ingest) or not port_busy(INGEST_PORT)
                                  else f"port {INGEST_PORT} is in use by a process the lab didn't start")
                 c, p = self.cur, self.prev
@@ -395,7 +454,7 @@ class Lab:
                           "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},
                 "sender": self.sender, "d2_queue": D2_QUEUE,
                 "ingest": self.ingest_live, "external": self.external, "sim": dict(self.cur),
-                "generic": self.generic_stats,
+                "generic": self.generic_stats, "kafka": self.kafka,
                 "run": run, "runs": list(self.runs), "oha_runs": list(self.oha_runs),
                 "samples": list(self.samples),
                 "logs": [l for l in self.logs if l[0] > since],

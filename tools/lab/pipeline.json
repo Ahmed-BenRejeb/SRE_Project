@@ -6,25 +6,159 @@
     "      builtin (sim|d2|ingest|oha: controlled by the lab's own panels),",
     "      process {cmd: [...], cwd: 'relative/to/repo'}: gets Start / Stop / kill -9 buttons,",
     "      stats_url: JSON counters scraped every second; primary: which counter is shown big,",
+    "      process.stop_cmd / kill_cmd: commands used instead of SIGTERM / SIGKILL (needed for docker containers),",
+    "      kafka {prom_url, topic}: read partitions, consumer groups and lag from Redpanda's Prometheus metrics,",
     "      mode: only active for this sender (python|d2).",
-    "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode."
+    "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N')."
   ],
   "nodes": [
-    {"id": "file", "label": "ROOT file", "color": "file", "col": 0, "row": 0, "big": "61.5M", "sub": "CMS collisions, 2012"},
-    {"id": "sim", "label": "detector-sim", "color": "sim", "col": 1, "row": 0, "builtin": "sim"},
-    {"id": "d2", "label": "d2 worker pool", "color": "pool", "col": 2, "row": 0, "builtin": "d2", "mode": "d2"},
-    {"id": "ingest", "label": "ingest (Go)", "color": "ingest", "col": 3, "row": 0, "builtin": "ingest"},
-    {"id": "redpanda", "label": "Redpanda", "color": "kafka", "col": 4, "row": 0, "future": "steps 6–7", "sub": "topic raw-events"},
-    {"id": "trigger", "label": "trigger", "color": "trigger", "col": 5, "row": 0, "future": "step 8", "sub": "2 muons, opposite charge"},
-    {"id": "oha", "label": "oha load test", "color": "oha", "col": 1, "row": 1, "builtin": "oha"}
+    {
+      "id": "file",
+      "label": "ROOT file",
+      "color": "file",
+      "col": 0,
+      "row": 0,
+      "big": "61.5M",
+      "sub": "CMS collisions, 2012"
+    },
+    {
+      "id": "sim",
+      "label": "detector-sim",
+      "color": "sim",
+      "col": 1,
+      "row": 0,
+      "builtin": "sim"
+    },
+    {
+      "id": "d2",
+      "label": "d2 worker pool",
+      "color": "pool",
+      "col": 2,
+      "row": 0,
+      "builtin": "d2",
+      "mode": "d2"
+    },
+    {
+      "id": "ingest",
+      "label": "ingest (Go)",
+      "color": "ingest",
+      "col": 3,
+      "row": 0,
+      "builtin": "ingest"
+    },
+    {
+      "id": "redpanda",
+      "label": "Redpanda",
+      "color": "kafka",
+      "col": 4,
+      "row": 0,
+      "process": {
+        "cmd": [
+          "docker",
+          "run",
+          "--rm",
+          "--name",
+          "redpanda",
+          "-p",
+          "19092:19092",
+          "-p",
+          "19644:9644",
+          "-v",
+          "tier0-redpanda:/var/lib/redpanda/data",
+          "docker.redpanda.com/redpandadata/redpanda:v26.3.2",
+          "redpanda",
+          "start",
+          "--mode",
+          "dev-container",
+          "--smp",
+          "1",
+          "--memory",
+          "1G",
+          "--kafka-addr",
+          "internal://0.0.0.0:9092,external://0.0.0.0:19092",
+          "--advertise-kafka-addr",
+          "internal://localhost:9092,external://localhost:19092"
+        ],
+        "stop_cmd": [
+          "docker",
+          "stop",
+          "redpanda"
+        ],
+        "kill_cmd": [
+          "docker",
+          "kill",
+          "--signal",
+          "KILL",
+          "redpanda"
+        ]
+      },
+      "kafka": {
+        "prom_url": "http://localhost:19644/public_metrics",
+        "topic": "raw-events"
+      },
+      "primary": "messages"
+    },
+    {
+      "id": "trigger",
+      "label": "trigger",
+      "color": "trigger",
+      "col": 5,
+      "row": 0,
+      "future": "step 8",
+      "sub": "2 muons, opposite charge"
+    },
+    {
+      "id": "oha",
+      "label": "oha load test",
+      "color": "oha",
+      "col": 1,
+      "row": 1,
+      "builtin": "oha"
+    }
   ],
   "edges": [
-    {"from": "file", "to": "sim", "rate": "sim_sent"},
-    {"from": "sim", "to": "ingest", "mode": "python", "rate": "http", "label": "HTTP · 1 connection", "fates": true},
-    {"from": "sim", "to": "d2", "mode": "d2", "rate": "sim_sent", "label": "pipe"},
-    {"from": "d2", "to": "ingest", "mode": "d2", "rate": "http", "label": "HTTP × N", "fates": true},
-    {"from": "oha", "to": "ingest", "rate": "oha"},
-    {"from": "ingest", "to": "redpanda"},
-    {"from": "redpanda", "to": "trigger"}
+    {
+      "from": "file",
+      "to": "sim",
+      "rate": "sim_sent"
+    },
+    {
+      "from": "sim",
+      "to": "ingest",
+      "mode": "python",
+      "rate": "http",
+      "label": "HTTP · 1 connection",
+      "fates": true
+    },
+    {
+      "from": "sim",
+      "to": "d2",
+      "mode": "d2",
+      "rate": "sim_sent",
+      "label": "pipe"
+    },
+    {
+      "from": "d2",
+      "to": "ingest",
+      "mode": "d2",
+      "rate": "http",
+      "label": "HTTP × N",
+      "fates": true
+    },
+    {
+      "from": "oha",
+      "to": "ingest",
+      "rate": "oha"
+    },
+    {
+      "from": "ingest",
+      "to": "redpanda",
+      "future": "step 7",
+      "label": "step 7"
+    },
+    {
+      "from": "redpanda",
+      "to": "trigger"
+    }
   ]
 }

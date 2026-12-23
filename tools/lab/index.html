@@ -84,7 +84,8 @@ button.danger { border-color: var(--crit); color: var(--crit); }
 #flow { width: 100%; height: auto; display: block; overflow: visible; }
 #flow .title { font: 700 13px Inter, sans-serif; fill: var(--text); }
 #flow .big { font: 800 19px Inter, sans-serif; fill: var(--text); }
-#flow .small { font: 500 11px Inter, sans-serif; fill: var(--text-2); }
+#flow .small, #topic .small { font: 500 11px Inter, sans-serif; fill: var(--text-2); }
+#topic .title { font: 700 12px Inter, sans-serif; fill: var(--text); }
 #flow .edge { fill: none; stroke-width: 3; stroke-linecap: round; stroke: var(--edge); }
 #flow .edge.future { stroke-dasharray: 6 6; opacity: .7; }
 #flow .edge.off { opacity: .18; }
@@ -121,6 +122,20 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 .exp ol { padding-left: 20px; margin: 0; }
 .exp li { margin-bottom: 9px; }
 .empty { color: var(--text-2); font-size: 13px; padding: 8px 0; }
+.zoombar { display: flex; gap: 4px; align-items: center; margin-left: auto; font-size: 12px; color: var(--text-2); }
+.zoombar button { padding: 2px 9px; border-radius: 6px; font-size: 13px; }
+.zoom-wrap { overflow: auto; border-radius: 8px; }
+.zoom-wrap.zoomed { cursor: grab; }
+.zoom-wrap.dragging { cursor: grabbing; user-select: none; }
+.zoom-inner { width: 100%; }
+.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.slide-nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.slide-dots button { width: 10px; height: 10px; padding: 0; border-radius: 50%; margin: 0 3px; background: var(--border); border: none; }
+.slide-dots button.on { background: var(--kafka); }
+#sl-ctl { gap: 14px; }
+#sl-ctl button { padding: 4px 10px; font-size: 12px; }
+#sl-ctl button.on { background: var(--kafka); color: #fff; border-color: var(--kafka); }
+#sl-text li { margin-bottom: 6px; }
 </style>
 </head>
 <body>
@@ -147,10 +162,18 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <span><i class="ball" style="background:var(--warn)"></i>rejected (400)</span>
         <span id="per-dot">each dot = 1 event</span>
       </div>
+      <div class="zoombar" data-zoom="zw-flow"></div>
     </div>
-    <svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg>
+    <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
     <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Today events stop at ingest: it validates, counts, answers 202, and drops them. Step 7 sends them on to Redpanda.</p>
   </div>
+
+  <!-- ===== live topic view ===== -->
+  <section class="card" id="topic-card">
+    <div class="card-head"><h2 style="margin:0">Inside Redpanda: topic <span id="tp-name">raw-events</span></h2><span class="hint" id="tp-sum" style="margin:0"></span><div class="zoombar" data-zoom="zw-topic"></div></div>
+    <div class="zoom-wrap" id="zw-topic"><div class="zoom-inner"><svg id="topic" viewBox="0 0 1200 90" style="width:100%;height:auto;display:block" role="img" aria-label="Partitions of the topic as logs, with consumer group positions"></svg></div></div>
+    <p class="hint">Live from Redpanda's metrics. Each row is one <b>partition</b>, an append-only log; each cell is one message, numbered by its <b>offset</b>. <b>HW</b> (high watermark) = the next offset to be written. ▲ = where a consumer group reads next (its committed offset). <b>Lag</b> = HW − committed.</p>
+  </section>
 
   <!-- ===== controls ===== -->
   <section class="grid g3" id="controls">
@@ -263,9 +286,22 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       </ol>
     </div>
   </section>
+  <!-- ===== Kafka slides ===== -->
+  <section class="card" id="slides-card">
+    <div class="card-head">
+      <h2 style="margin:0">Kafka in 7 slides</h2>
+      <div class="slide-nav"><button id="sl-prev">← prev</button><span class="slide-dots" id="sl-dots"></span><button id="sl-next">next →</button><span class="hint" style="margin:0">or ← → keys</span></div>
+      <div class="zoombar" data-zoom="zw-slides"></div>
+    </div>
+    <h3 id="sl-title" style="margin:6px 0 8px;font-size:18px"></h3>
+    <div class="row" id="sl-ctl" style="margin-bottom:8px"></div>
+    <div class="zoom-wrap" id="zw-slides"><div class="zoom-inner"><canvas id="sl-canvas" style="width:100%;height:auto;display:block" aria-label="Animated Kafka concept slide"></canvas></div></div>
+    <ul id="sl-text" style="font-size:14px;line-height:1.6;margin:12px 0 0;padding-left:20px"></ul>
+  </section>
+
   <!-- ===== under the hood: worker-pool model ===== -->
   <section class="card" id="model-card">
-    <h2>Under the hood: a Go worker pool, in slow motion</h2>
+    <div class="card-head"><h2 style="margin:0">Under the hood: a Go worker pool, in slow motion</h2><div class="zoombar" data-zoom="zw-model"></div></div>
     <p class="hint" style="margin:0 0 10px">A <b>model</b>, not live data: it simulates what d2 (or oha) and ingest do with the CPU, using the numbers you set. The defaults reproduce your load test's plateau (~78k/s) and its latency at 256 connections (~3.3 ms vs 3.6 ms measured). With 1 worker the real system is faster, because the sender and ingest run on different cores at the same time, which this model lumps together. Drag <b>workers</b> from 1 to 256 and watch the line in front of the cores.</p>
     <div class="row" style="gap:14px">
       <label>workers (goroutines) <select id="m-w">
@@ -276,7 +312,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <label>sim feeds (events/s, 0 = as fast as possible) <input id="m-rate" type="number" value="0" min="0" style="width:120px"></label>
       <label>slow motion <select id="m-speed"><option value="0.25">4000× slower</option><option value="1" selected>1000× slower</option><option value="4">250× slower</option><option value="20">50× slower</option></select></label>
     </div>
-    <canvas id="m-canvas" style="width:100%;height:auto;display:block;margin-top:12px" aria-label="Animated model of a Go worker pool"></canvas>
+    <div class="zoom-wrap" id="zw-model" style="margin-top:12px"><div class="zoom-inner"><canvas id="m-canvas" style="width:100%;height:auto;display:block" aria-label="Animated model of a Go worker pool"></canvas></div></div>
     <div class="legend" style="margin-top:6px">
       <span><i class="ball" style="background:var(--text-3)"></i>idle: waiting for a job</span>
       <span><i class="ball" style="background:var(--warn)"></i>runnable: has work, waiting for a free core</span>
@@ -415,7 +451,7 @@ function renderFlow() {
     if (a.row === b.row && b.col === a.col + 1) d = `M${a.x + a.w},${a.cy} L${b.x},${b.cy}`;
     else if (a.row === b.row) { const top = a.y - 34; d = `M${a.x + a.w},${a.cy - 30} C${a.x + a.w + 70},${top} ${b.x - 70},${top} ${b.x},${b.cy - 30}`; }
     else d = `M${a.x + a.w},${a.cy} C${a.x + a.w + 120},${a.cy} ${b.x - 110},${b.cy + 30} ${b.x},${b.cy + 30}`;
-    const future = !!(byId[e.from].future || byId[e.to].future);
+    const future = !!(byId[e.from].future || byId[e.to].future || e.future);
     const p = el('path', {d, class: 'edge' + (future ? ' future' : '')}, edgeLayer);
     if (!future && e.to !== 'file') p.setAttribute('marker-end', 'url(#arrow)');
     const len = p.getTotalLength(), mid = p.getPointAtLength(len / 2);
@@ -589,7 +625,7 @@ function updateFlow(s, r) {
       const compact = (n.row || 0) > 0;     // compact nodes have no big number: put the primary counter first
       const others = st ? Object.entries(st).filter(([k, v]) => (compact || k !== n.primary) && typeof v === 'number')
         .sort(([k]) => (k === n.primary ? -1 : 1)).slice(0, 2).map(([k, v]) => `${k} ${fmt(v)}`).join(' · ') : (n.sub || '');
-      setText('s-' + n.id, others);
+      setText('s-' + n.id, n.kafka ? (st ? `${st.partitions} partitions · lag ${fmt(st.max_lag)}` : 'not running') : others);
       setBadge(n.id, !!st || !!s.procs[n.id]);
     }
   }
@@ -624,14 +660,17 @@ async function tick() {
     renderFlow(); renderPills();
   }
   if (!pipe) return;
-  for (const [k, on] of Object.entries(s.procs)) {
+  for (const k of new Set([...Object.keys(s.procs), ...Object.keys(s.generic || {})])) {
     const d = $('p-' + k); if (!d) continue;
-    d.classList.toggle('on', on); setText('p-' + k + '-t', on ? 'running' : (k === 'oha' ? 'idle' : 'stopped'));
+    const on = !!s.procs[k] || !!(s.generic || {})[k];          // generic: up if its stats answer, even if started outside the lab
+    d.classList.toggle('on', on);
+    setText('p-' + k + '-t', s.procs[k] ? 'running' : on ? 'running (outside the lab)' : (k === 'oha' ? 'idle' : 'stopped'));
   }
   if (s.external && !s.procs.ingest) { $('banner').textContent = s.external + '. Stop it, then press Start here.'; $('banner').style.display = 'block'; }
 
   const r = rates(s.samples);
   updateFlow(s, r);
+  renderTopic(s);
 
   const run = s.run || s.runs[0], sm = s.sim;
   setText('t-sent', fmt(sm.sent));
@@ -885,6 +924,334 @@ setInterval(tick, 1000);
   reset(); fit(); setInterval(stats, 500); requestAnimationFrame(loop);
 })();
 </script>
+<script>
+/* ===== zoom: buttons, ctrl+wheel, drag to pan (any .zoom-wrap with a .zoombar[data-zoom]) ===== */
+(() => {
+  for (const bar of document.querySelectorAll('.zoombar[data-zoom]')) {
+    const wrap = $(bar.dataset.zoom), inner = wrap.querySelector('.zoom-inner');
+    bar.innerHTML = '<button title="zoom out">−</button><span style="min-width:38px;text-align:center">100%</span><button title="zoom in">+</button><button title="reset zoom">reset</button>';
+    const [out, label, inn, reset] = bar.children;
+    let z = 1;
+    const set = (nz, cx = 0.5, cy = 0.5) => {
+      const old = z; z = Math.max(1, Math.min(4, nz));
+      const sl = wrap.scrollLeft + wrap.clientWidth * cx, st = wrap.scrollTop + wrap.clientHeight * cy;
+      inner.style.width = (z * 100) + '%';
+      wrap.scrollLeft = sl * z / old - wrap.clientWidth * cx; wrap.scrollTop = st * z / old - wrap.clientHeight * cy;
+      label.textContent = Math.round(z * 100) + '%'; wrap.classList.toggle('zoomed', z > 1);
+      window.dispatchEvent(new Event('resize'));          // canvases re-render at the new size
+    };
+    out.onclick = () => set(z / 1.25); inn.onclick = () => set(z * 1.25); reset.onclick = () => set(1);
+    wrap.addEventListener('wheel', e => {
+      if (!e.ctrlKey) return;                                // plain wheel scrolls the page as usual
+      e.preventDefault(); const r = wrap.getBoundingClientRect();
+      set(z * (e.deltaY < 0 ? 1.15 : 1 / 1.15), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    }, {passive: false});
+    let drag = null;
+    wrap.addEventListener('pointerdown', e => { if (z > 1 && e.button === 0 && !e.target.closest('button')) { drag = {x: e.clientX, y: e.clientY, l: wrap.scrollLeft, t: wrap.scrollTop}; wrap.classList.add('dragging'); } });
+    window.addEventListener('pointermove', e => { if (drag) { wrap.scrollLeft = drag.l - (e.clientX - drag.x); wrap.scrollTop = drag.t - (e.clientY - drag.y); } });
+    window.addEventListener('pointerup', () => { drag = null; wrap.classList.remove('dragging'); });
+  }
+})();
+
+/* ===== live topic view: partitions as logs, consumer groups as markers ===== */
+function renderTopic(s) {
+  const svg = $('topic'); if (!svg || !pipe) return;
+  const node = pipe.nodes.find(n => n.kafka);
+  const view = node && s.kafka && s.kafka[node.id];
+  svg.innerHTML = '';
+  if (!view) {
+    svg.setAttribute('viewBox', '0 0 1200 90');
+    el('text', {x: 600, y: 40, 'text-anchor': 'middle', class: 'small', style: 'font-size:14px'}, svg,
+       node ? 'Redpanda is not reachable. Start it from its panel above (or: docker start redpanda).' : 'No node with "kafka" in pipeline.json yet.');
+    el('text', {x: 600, y: 64, 'text-anchor': 'middle', class: 'small'}, svg, 'Then create the topic: docker exec redpanda rpk topic create raw-events --partitions 3');
+    $('tp-sum').textContent = ''; return;
+  }
+  $('tp-name').textContent = view.topic;
+  const parts = Object.keys(view.partitions).map(Number).sort((a, b) => a - b);
+  const groups = Object.keys(view.groups).sort();
+  const gColors = ['--sim', '--oha', '--ingest', '--pool', '--trigger'];
+  const rowH = 46 + groups.length * 16, CELLS = 36, cw = 25, x0 = 120;
+  svg.setAttribute('viewBox', `0 0 1200 ${Math.max(90, 30 + parts.length * rowH)}`);
+  const total = parts.reduce((a, p) => a + view.partitions[p], 0);
+  $('tp-sum').textContent = parts.length ? `${fmt(total)} messages in ${parts.length} partitions · ${groups.length} consumer group${groups.length === 1 ? '' : 's'}` +
+    (groups.length ? ' · lag: ' + groups.map(g => `${g} ${fmt(view.lag[g])}`).join(', ') : '') : `topic ${view.topic} does not exist yet`;
+  parts.forEach((p, r) => {
+    const hw = view.partitions[p], y = 20 + r * rowH, start = Math.max(0, hw - CELLS);
+    el('text', {x: 10, y: y + 20, class: 'title', style: 'font-size:12px'}, svg, `partition ${p}`);
+    el('text', {x: 10, y: y + 36, class: 'small'}, svg, `HW ${fmt(hw)}`);
+    if (start > 0) el('text', {x: x0 - 6, y: y + 20, 'text-anchor': 'end', class: 'small'}, svg, `… ${fmt(start)} older`);
+    for (let o = start; o < hw; o++) {
+      const x = x0 + (o - start) * cw;
+      el('rect', {x, y: y + 4, width: cw - 3, height: 24, rx: 4, fill: `color-mix(in srgb, var(--kafka) ${o === hw - 1 ? 45 : 18}%, var(--surface))`, stroke: 'var(--kafka)', 'stroke-width': 1}, svg);
+      if (hw - start <= 36 && (o < 1000 || (o - start) % 3 === 0)) el('text', {x: x + (cw - 3) / 2, y: y + 20, 'text-anchor': 'middle', class: 'small', style: 'font-size:9px'}, svg, o < 1000 ? o : '·');
+    }
+    const hx = x0 + (hw - start) * cw;
+    el('line', {x1: hx, y1: y, x2: hx, y2: y + 32, stroke: 'var(--kafka)', 'stroke-width': 2, 'stroke-dasharray': '3 3'}, svg);
+    el('text', {x: hx + 4, y: y + 12, class: 'small', style: 'fill:var(--kafka);font-weight:700'}, svg, 'HW');
+    groups.forEach((g, gi) => {
+      const c = view.groups[g][p];
+      const committed = c === undefined ? 0 : c, lag = Math.max(0, hw - committed);
+      const gx = x0 + (Math.max(committed, start) - start) * cw, gy = y + 34 + gi * 16, col = `var(${gColors[gi % gColors.length]})`;
+      el('path', {d: `M${gx},${gy} l6,10 l-12,0 z`, fill: col}, svg);
+      el('text', {x: Math.min(hx + 40, 1190), y: gy + 9, class: 'small'}, svg,
+         `${g}: ${c === undefined ? 'nothing committed' : 'next read ' + fmt(committed)} · lag ${fmt(lag)}`);
+    });
+  });
+}
+
+/* ===== Kafka in 7 slides: small canvas animations ===== */
+(() => {
+  const cv = $('sl-canvas'), ctx = cv.getContext('2d'), W = 1200, H = 340;
+  let cur = 0, st = {}, t0 = performance.now(), visible = true;
+  const C = v => css(v);
+  const soft = (v, a = 16) => `color-mix(in srgb, ${C(v)} ${a}%, ${C('--surface')})`;
+  function fit() { const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || W; cv.width = w * dpr; cv.height = w * H / W * dpr; ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0); }
+  function rr(x, y, w, h, r, fill, stroke, lw = 2) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke(); } }
+  function tx(t, x, y, color, size = 13, weight = 600, align = 'center') { ctx.fillStyle = color || C('--text'); ctx.font = `${weight} ${size}px Inter, sans-serif`; ctx.textAlign = align; ctx.fillText(t, x, y); }
+  function arrow(x1, y1, x2, y2, color) { color = color || C('--edge'); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); const a = Math.atan2(y2 - y1, x2 - x1); ctx.beginPath(); ctx.moveTo(x2, y2); ctx.lineTo(x2 - 9 * Math.cos(a - .45), y2 - 9 * Math.sin(a - .45)); ctx.lineTo(x2 - 9 * Math.cos(a + .45), y2 - 9 * Math.sin(a + .45)); ctx.closePath(); ctx.fillStyle = color; ctx.fill(); }
+  function tri(x, y, color, up = true) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 7, y + (up ? 11 : -11)); ctx.lineTo(x + 7, y + (up ? 11 : -11)); ctx.closePath(); ctx.fillStyle = color; ctx.fill(); }
+  function cells(x, y, from, to, cw, h, colorFn, numbers = true) {
+    for (let o = from; o < to; o++) { const cx = x + (o - from) * cw; rr(cx, y, cw - 4, h, 5, colorFn(o), null); if (numbers) tx(String(o), cx + (cw - 4) / 2, y + h / 2 + 4, C('--text'), 11, 600); }
+  }
+  const kp = v => soft('--kafka', v);
+  const lerp = (a, b, f) => a + (b - a) * Math.max(0, Math.min(1, f));
+
+  const slides = [
+    { title: '1 · A topic partition is a log',
+      text: ['An <b>append-only log</b>: new messages go at the end and existing ones are never changed or removed by reading.',
+             'Every message gets an <b>offset</b>, its position: 0, 1, 2… Offsets only grow.',
+             'A reader just remembers an offset. Two readers can be in different places, and re-reading means moving the offset back.',
+             'Compare a classic queue (RabbitMQ style), where a message is gone once someone consumes it.'],
+      draw(t) {
+        const n = 3 + Math.floor((t % 16) / 0.7), cw = 40, x0 = 170, y = 130;
+        rr(20, 40, 120, 60, 12, soft('--ingest'), C('--ingest')); tx('producer', 80, 75);
+        const ex = x0 + Math.min(n, 24) * cw - 20; arrow(140, 70, ex, 120, C('--ingest'));
+        const from = Math.max(0, n - 24);
+        cells(x0, y, from, n, cw, 44, o => o === n - 1 ? kp(55) : kp(20));
+        tx('append here →', ex - 10, y - 8, C('--kafka'), 12, 700, 'right');
+        const a = Math.min(n, Math.floor((t % 16) / 0.55)), b = Math.min(n, Math.floor((t % 16) / 1.6));
+        for (const [name, off, col, yy] of [['reader A', a, '--sim', 186], ['reader B (slow)', b, '--oha', 232]]) {
+          const px = x0 + (Math.max(off, from) - from) * cw + (cw - 4) / 2;
+          tri(px, yy, C(col)); tx(`${name}: next offset ${off} · lag ${n - off}`, px + 14, yy + 10, C(col), 12, 700, 'left');
+        }
+        tx('offset 0 is the oldest message; the log only grows to the right', 600, 310, C('--text-2'), 12, 500);
+      } },
+    { title: '2 · Topics are split into partitions; keys pick the partition',
+      controls: [{key: 'mode', options: [['keys', 'with keys'], ['nokey', 'no key (sticky)']]}],
+      text: ['A <b>topic</b> is split into <b>partitions</b>: separate logs that can live on different brokers and be read in parallel. raw-events has 3.',
+             'The producer picks the partition: <b>hash(key) % partitions</b>. Same key → same partition → those messages stay in order.',
+             'Order is guaranteed <b>only within a partition</b>, never across the whole topic.',
+             '<b>No key:</b> modern clients use a <b>sticky partitioner</b> and fill one batch for one partition before switching. That\'s why all 8 keyless messages you produced landed in partition 2.'],
+      draw(t, s) {
+        const keys = ['run-1', 'run-2', 'run-3', 'run-4', 'run-5'], part = {'run-1': 0, 'run-2': 2, 'run-3': 1, 'run-4': 0, 'run-5': 2};
+        const kc = ['--sim', '--ingest', '--oha', '--trigger', '--pool'];
+        rr(20, 130, 170, 80, 12, soft('--ingest'), C('--ingest')); tx('producer', 105, 160);
+        tx(s.mode === 'nokey' ? 'no key: sticky batches' : 'hash(key) % 3', 105, 185, C('--text-2'), 12, 500);
+        const period = 0.45, total = Math.floor((t % 30) / period), counts = [0, 0, 0], cw = 34, x0 = 330;
+        for (let p = 0; p < 3; p++) { tx(`partition ${p}`, 300, 75 + p * 100, C('--text'), 12, 700, 'right'); }
+        for (let i = 0; i <= total; i++) {
+          const key = keys[i % 5], p = s.mode === 'nokey' ? Math.floor(i / 6) % 3 : part[key];
+          const slot = counts[p]++; if (slot > 22) continue;
+          const tx2 = x0 + slot * cw, ty = 52 + p * 100, age = (t % 30) - i * period;
+          const x = lerp(190, tx2, age / 0.4), y = lerp(170, ty, age / 0.4);
+          rr(x, y, cw - 4, 40, 6, soft(s.mode === 'nokey' ? '--sim' : kc[i % 5], 45), null);
+          if (s.mode !== 'nokey' && age > 0.4) tx(key.slice(4), x + (cw - 4) / 2, y + 25, C('--text'), 11, 700);
+        }
+        if (s.mode !== 'nokey') keys.forEach((k, i) => { rr(960 + 0, 40 + i * 24, 14, 14, 3, soft(kc[i], 60), null); tx(`key ${k} → partition ${part[k]}`, 982, 52 + i * 24, C('--text-2'), 12, 500, 'left'); });
+      } },
+    { title: '3 · Producers batch messages, and acks decide when "stored" is true',
+      controls: [{key: 'acks', options: [['0', 'acks=0'], ['1', 'acks=1'], ['all', 'acks=all']]}],
+      text: ['The producer doesn\'t send messages one by one. It fills a <b>batch</b> per partition and sends it when the batch is full (<code>batch.size</code>) or a short timer fires (<code>linger.ms</code>). Batching is where Kafka\'s throughput comes from, at the cost of a little latency.',
+             '<b>acks</b> sets when the producer hears "stored": <b>0</b> = never waits (fastest; a crash loses data silently) · <b>1</b> = the leader wrote it (a leader crash before followers copy it loses it) · <b>all</b> = every in-sync replica has it (slowest; survives losing a broker).',
+             'This is exactly the question behind ingest\'s 202 in step 7: answer the sim before or after Redpanda acks?'],
+      draw(t, s) {
+        const P = 3, ph = t % P, cyc = Math.floor(t / P);
+        rr(20, 110, 240, 120, 12, soft('--ingest'), C('--ingest')); tx('producer', 140, 135);
+        tx('batch buffer', 140, 160, C('--text-2'), 11, 500);
+        const filled = Math.min(5, Math.floor(ph / 0.18) + 1), leaving = ph >= 1.0;
+        for (let i = 0; i < 5; i++) rr(45 + i * 40, 172, 32, 32, 5, (!leaving && i < filled) ? soft('--sim', 55) : C('--grid'), null);
+        rr(470, 90, 230, 160, 12, soft('--kafka'), C('--kafka')); tx('broker 1 · leader', 585, 115);
+        const fol = [[860, 30], [860, 200]];
+        fol.forEach(([x, y], i) => { rr(x, y, 230, 110, 12, soft('--kafka', 8), C('--kafka'), 1.5); tx(`broker ${i + 2} · follower`, x + 115, y + 24); });
+        const lw = 5 * cyc + (ph > 1.4 ? 5 : 0), fw = 5 * cyc + (ph > 1.9 ? 5 : 0);
+        tx(`log: ${lw} messages`, 585, 160, C('--text-2'), 12, 500); fol.forEach(([x, y]) => tx(`copy: ${fw} messages`, x + 115, y + 60, C('--text-2'), 12, 500));
+        arrow(262, 170, 468, 170); fol.forEach(([x, y]) => arrow(702, 170, x - 2, y + 55, C('--edge')));
+        if (ph >= 1.0 && ph < 1.4) { const f = (ph - 1.0) / 0.4; rr(lerp(262, 440, f), 152, 34, 34, 6, soft('--sim', 70), null); tx('5', lerp(262, 440, f) + 17, 174, C('--text'), 12, 700); }
+        if (ph >= 1.5 && ph < 1.9) { const f = (ph - 1.5) / 0.4; fol.forEach(([x, y]) => rr(lerp(702, x - 30, f), lerp(160, y + 40, f), 26, 26, 5, soft('--sim', 70), null)); }
+        const ackAt = {'0': 1.0, '1': 1.5, 'all': 2.0}[s.acks], ackArr = ackAt + (s.acks === '0' ? 0 : 0.3);
+        if (s.acks !== '0' && ph >= ackAt && ph < ackArr) { const f = (ph - ackAt) / 0.3; tx('ack', lerp(470, 262, f), 255, C('--good'), 13, 800); }
+        if (ph >= ackArr) { rr(60, 240, 160, 26, 13, C('--good'), null); tx(s.acks === '0' ? '✓ "sent" (not checked)' : '✓ acked: stored', 140, 258, '#fff', 12, 700); }
+        tx({'0': 'acked when the batch leaves: zero wait, zero guarantee', '1': 'acked after the leader wrote it: one round trip', 'all': 'acked after both followers copied it: slowest, safest'}[s.acks], 600, 318, C('--text-2'), 13, 600);
+      } },
+    { title: '4 · Consumer groups split the partitions between them',
+      controls: [{key: 'n', options: [['1', '1 consumer'], ['2', '2'], ['3', '3'], ['4', '4']]}, {key: 'speed', options: [['fast', 'consumers keep up'], ['slow', 'consumers too slow']]}],
+      text: ['Consumers that share a <b>group.id</b> split the partitions: each partition is read by <b>exactly one</b> member of the group. That\'s how reading scales. The trigger will be one group.',
+             '<b>More consumers than partitions?</b> The extras sit idle. The partition count caps a group\'s parallelism, so choose it with the future in mind.',
+             'Each group stores its position per partition, the <b>committed offset</b>, in Redpanda. <b>Lag = high watermark − committed offset</b>: how far behind the group is. It\'s the number you alert on.',
+             'When members join or leave, the group <b>rebalances</b>: partitions get reassigned and reading pauses briefly. Different groups are independent; a second group reads the same messages from its own offsets.'],
+      draw(t, s) {
+        const n = +s.n, col = ['--sim', '--oha', '--trigger', '--pool'];
+        if (s._n !== s.n) { s._n = s.n; s.rebalanceUntil = t + 1.2; }
+        if (!s.hw) { s.hw = [0, 0, 0]; s.co = [0, 0, 0]; s.last = t; }
+        const dt = Math.min(0.1, t - s.last); s.last = t;
+        const reb = t < s.rebalanceUntil;
+        for (let p = 0; p < 3; p++) {
+          s.hw[p] += dt * 3;
+          if (!reb) { const owner = p % n, share = [0, 1, 2].filter(q => q % n === owner).length, cap = s.speed === 'fast' ? 12 : 3.5; s.co[p] = Math.min(s.hw[p], s.co[p] + dt * cap / share); }
+          if (s.hw[p] > 400) { s.hw[p] -= 300; s.co[p] = Math.max(0, s.co[p] - 300); }
+        }
+        const cw = 26, x0 = 150, show = 22;
+        for (let p = 0; p < 3; p++) {
+          const y = 40 + p * 95, hw = Math.floor(s.hw[p]), co = Math.floor(s.co[p]), from = Math.max(0, hw - show);
+          tx(`partition ${p}`, 135, y + 22, C('--text'), 12, 700, 'right');
+          cells(x0, y, from, hw, cw, 32, o => o < co ? soft('--kafka', 10) : kp(35), false);
+          const owner = p % n, c = C(col[owner]);
+          const px = x0 + (Math.max(co, from) - from) * cw; tri(px, y + 36, c);
+          tx(`committed ${co} · lag ${hw - co}`, x0, y + 64, hw - co > 15 ? C('--crit') : C('--text-2'), 12, 600, 'left');
+          arrow(x0 + show * cw + 10, y + 16, 840, 60 + owner * 70, reb ? C('--grid') : c);
+        }
+        for (let i = 0; i < 4; i++) {
+          const y = 35 + i * 70, on = i < n, idle = on && i >= 3;
+          rr(850, y, 300, 52, 10, on ? soft(col[i]) : C('--surface-2'), on ? C(col[i]) : C('--border'), on ? 2 : 1);
+          const owned = [0, 1, 2].filter(p => p % n === i);
+          tx(on ? `consumer ${i + 1}` + (idle ? ': idle, no partition left' : `: partition ${owned.join(', ')}`) : '(not running)', 1000, y + 31, on ? C('--text') : C('--text-3'), 13, 700);
+        }
+        if (reb) tx('rebalancing: partitions are being reassigned, reading paused', 470, 325, C('--warn'), 13, 800);
+        else tx('group "trigger"', 470, 325, C('--text-2'), 13, 600);
+      } },
+    { title: '5 · Replication: leaders, followers, and what a crash can lose',
+      controls: [{key: 'acks', options: [['1', 'acks=1'], ['all', 'acks=all']]}, {key: 'kill', options: [['no', 'all brokers up'], ['yes', 'kill the leader']]}],
+      text: ['Each partition is copied to several brokers (usually 3). One replica is the <b>leader</b>: all writes and reads go to it. <b>Followers</b> copy from it.',
+             'Caught-up replicas form the <b>ISR</b> (in-sync replicas). If the leader dies, an ISR member is elected leader (Redpanda runs a Raft group per partition) and clients reconnect.',
+             'With <b>acks=1</b>, the producer heard "stored" before followers copied the message, so a leader crash can lose <b>acknowledged</b> data. With <b>acks=all</b> it can\'t, as long as one in-sync replica survives.',
+             'Your laptop runs <b>1 broker, replicas=1</b>: no failover. If Redpanda dies, the topic is unavailable until it comes back. The data survives only because it\'s on a Docker volume.'],
+      draw(t, s) {
+        if (s._k !== s.kill || s._a !== s.acks) { s._k = s.kill; s._a = s.acks; s.start = t; }
+        if (t - s.start > (s.kill === 'yes' ? 12 : 20)) s.start = t;      // replay the scenario
+        const lt = t - s.start, rate = 2.5, delay = 0.8, killAt = 3.0, electAt = killAt + 1.0;
+        const killed = s.kill === 'yes' && lt > killAt, elected = s.kill === 'yes' && lt > electAt;
+        const written = Math.floor(Math.min(lt, s.kill === 'yes' && lt > killAt && lt < electAt ? killAt : lt) * rate);
+        const logs = [[], [], []];
+        let acked = 0, lost = 0;
+        for (let i = 0; i < written; i++) {
+          const wt = i / rate;
+          const leader = (s.kill === 'yes' && wt >= electAt) ? 1 : 0;
+          if (leader === 0 && s.kill === 'yes' && wt >= killAt) continue;
+          logs[leader].push(i);
+          for (const f of [0, 1, 2]) {
+            if (f === leader) continue;
+            const arrive = wt + delay;
+            if (f === 0 && s.kill === 'yes' && arrive >= killAt) continue;
+            if (leader === 0 && s.kill === 'yes' && arrive >= killAt) continue;    // leader died before followers fetched it
+            if (arrive <= lt) logs[f].push(i);
+          }
+          const repl = wt + delay <= lt && !(leader === 0 && s.kill === 'yes' && wt + delay >= killAt);
+          const isAcked = s.acks === '1' ? true : repl;
+          if (isAcked) acked++;
+          if (s.kill === 'yes' && elected && leader === 0 && isAcked && !logs[1].includes(i)) lost++;
+        }
+        rr(20, 130, 150, 70, 12, soft('--ingest'), C('--ingest')); tx('producer', 95, 160); tx(`acks=${s.acks}`, 95, 182, C('--text-2'), 12, 500);
+        for (let b = 0; b < 3; b++) {
+          const x = 250 + b * 310, dead = b === 0 && killed, isLeader = (b === 0 && !elected) || (b === 1 && elected);
+          rr(x, 40, 280, 230, 12, dead ? C('--surface-2') : soft('--kafka', isLeader ? 18 : 8), dead ? C('--crit') : C('--kafka'), isLeader ? 3 : 1.5);
+          tx(`broker ${b + 1}` + (dead ? ' ✗ down' : isLeader ? ' · leader' : ' · follower'), x + 140, 65, dead ? C('--crit') : C('--text'), 13, 800);
+          const L = logs[b].slice(-40);
+          L.forEach((id, k) => {
+            const lostHere = b === 0 && s.kill === 'yes' && elected && !logs[1].includes(id);
+            rr(x + 14 + (k % 10) * 26, 85 + Math.floor(k / 10) * 30, 22, 24, 4, lostHere ? soft('--crit', 45) : kp(dead ? 10 : 35), null);
+          });
+        }
+        arrow(172, 165, elected ? 558 : 248, 165, C('--ingest'));
+        const msg = s.kill === 'no' ? 'followers copy each message ~0.8 s after the leader writes it'
+          : !killed ? 'leader dies in a moment…' : !elected ? 'leader down: electing a new leader from the ISR (writes unavailable)'
+          : (s.acks === '1' ? `new leader: broker 2 · ${lost} acknowledged message${lost === 1 ? '' : 's'} LOST (red): acks=1 said "stored" before followers had them`
+                            : 'new leader: broker 2 · 0 acknowledged messages lost: acks=all only confirmed what followers already had');
+        tx(msg, 600, 318, s.kill === 'yes' && elected && s.acks === '1' && lost ? C('--crit') : C('--text-2'), 13, 700);
+      } },
+    { title: '6 · Retention and replay: the log remembers',
+      controls: [{key: 'replay', options: [['no', 'normal'], ['yes', 'replay from the start']]}],
+      text: ['Messages are <b>not</b> deleted when read. <b>Retention</b> deletes whole old segments after a time (<code>retention.ms</code>, 7 days by default) or a size limit.',
+             'So any group can move its offset back and re-read history: <code>rpk group seek trigger --to start</code>. That\'s <b>replay</b>.',
+             'It\'s how you reprocess after fixing a bug, or give a brand-new consumer the past. CERN reprocesses old collision data whenever calibrations improve. Arc 2\'s reprocessing Jobs are the same idea.',
+             'The catch: data older than retention is gone for good, and a consumer that falls further behind than retention silently loses messages.'],
+      draw(t, s) {
+        if (s._r !== s.replay) { s._r = s.replay; s.rs = t; s.co = null; }
+        const hw = 18 + Math.floor((t % 40) / 0.4), segSize = 6, deleted = Math.floor(Math.max(0, hw - 30) / segSize) * segSize;
+        if (s.co === null) s.co = s.replay === 'yes' ? deleted : hw;
+        s.co = Math.min(hw, s.co + (s.replay === 'yes' ? 0.25 : 1));
+        if (s.co < deleted) s.co = deleted;
+        const cw = 30, x0 = 60, show = 36, from = Math.max(0, hw - show);
+        for (let o = from; o < hw; o++) {
+          const x = x0 + (o - from) * cw, gone = o < deleted;
+          rr(x, 120, cw - 4, 44, 5, gone ? C('--surface-2') : kp(o >= s.co ? 40 : 15), gone ? C('--border') : null, 1);
+          if (o % segSize === 0) { ctx.strokeStyle = C('--kafka'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x - 2, 110); ctx.lineTo(x - 2, 174); ctx.stroke(); }
+          tx(String(o), x + (cw - 4) / 2, 147, gone ? C('--text-3') : C('--text'), 10, 600);
+        }
+        const dx = x0 + (Math.max(deleted, from) - from) * cw;
+        tri(dx, 98, C('--crit'), false); tx(`log start: ${deleted} (older segments deleted by retention)`, dx, 84, C('--crit'), 12, 700, 'left');
+        const cx = x0 + (Math.max(Math.floor(s.co), from) - from) * cw;
+        tri(cx, 180, C('--sim')); tx(`group "trigger": next read ${Math.floor(s.co)}` + (s.replay === 'yes' && s.co < hw ? ' · REPLAYING' : ''), cx, 210, C('--sim'), 12, 700, cx > 800 ? 'right' : 'left');
+        tx('segments: groups of messages stored as one file; retention deletes whole segments, oldest first', 600, 290, C('--text-2'), 12, 500);
+      } },
+    { title: '7 · How Tier-0 will use it (steps 7 and 8)',
+      text: ['<b>Step 7:</b> ingest produces every accepted event to <code>raw-events</code>. You\'ll decide the <b>key</b> (event_id? dataset?) and <b>acks</b> (1 or all).',
+             '<b>The big question:</b> does ingest answer 202 before or after Redpanda acks? Before = fast, but a crash loses events the sim believes are safe.',
+             '<b>Step 8:</b> the trigger is a consumer group. Does it commit offsets before or after updating the histogram? Before = at-most-once (a crash skips events); after = at-least-once (a crash re-reads events, so you need dedupe by event_id).',
+             '<b>T00.5:</b> the ledger is a second group on the same topic, so counting never slows the physics.'],
+      draw(t) {
+        const boxes = [['detector-sim', '--sim', 30], ['ingest', '--ingest', 250]];
+        boxes.forEach(([l, c, x]) => { rr(x, 140, 170, 70, 12, soft(c), C(c)); tx(l, x + 85, 180); });
+        rr(480, 40, 300, 270, 14, soft('--kafka', 8), C('--kafka')); tx('Redpanda · topic raw-events', 630, 66);
+        for (let p = 0; p < 3; p++) { tx(`partition ${p}`, 520, 108 + p * 70, C('--text-2'), 11, 600, 'left'); for (let i = 0; i < 8; i++) rr(520 + i * 30, 115 + p * 70, 26, 26, 4, kp(25 + ((i + Math.floor(t * 2)) % 8 === 7 ? 30 : 0)), null); }
+        rr(870, 60, 300, 80, 12, soft('--trigger'), C('--trigger')); tx('group "trigger" (step 8)', 1020, 92); tx('→ live dimuon histogram', 1020, 118, C('--text-2'), 12, 500);
+        rr(870, 210, 300, 80, 12, C('--surface-2'), C('--future'), 1.5); tx('group "ledger" (T00.5)', 1020, 242, C('--future')); tx('→ counts every event_id', 1020, 268, C('--text-3'), 12, 500);
+        arrow(200, 175, 248, 175); arrow(420, 175, 478, 175, C('--ingest')); arrow(782, 140, 868, 100, C('--trigger')); arrow(782, 200, 868, 250, C('--future'));
+        tx('202 before or after the ack?', 450, 238, C('--warn'), 12, 800); tx('commit before or after the histogram?', 1020, 175, C('--warn'), 12, 800);
+        const f = (t % 2) / 2; rr(lerp(200, 478, f) - 6, 168, 12, 12, 6, C('--sim'), null);
+      } },
+  ];
+
+  function show(i) {
+    cur = (i + slides.length) % slides.length; st = {}; t0 = performance.now();
+    const s = slides[cur];
+    (s.controls || []).forEach(c => { st[c.key] = c.options[0][0]; });
+    $('sl-title').textContent = s.title;
+    $('sl-text').innerHTML = s.text.map(x => `<li>${x}</li>`).join('');
+    const ctl = $('sl-ctl'); ctl.innerHTML = '';
+    for (const c of s.controls || []) {
+      const grp = document.createElement('div'); grp.style.display = 'flex'; grp.style.gap = '4px';
+      for (const [v, label] of c.options) {
+        const b = document.createElement('button'); b.textContent = label; b.className = st[c.key] === v ? 'on' : '';
+        b.onclick = () => { st[c.key] = v; [...grp.children].forEach(x => x.classList.toggle('on', x === b)); };
+        grp.appendChild(b);
+      }
+      ctl.appendChild(grp);
+    }
+    ctl.style.display = (s.controls || []).length ? 'flex' : 'none';
+    $('sl-dots').innerHTML = slides.map((_, k) => `<button class="${k === cur ? 'on' : ''}" title="slide ${k + 1}" data-k="${k}"></button>`).join('');
+    $('sl-dots').querySelectorAll('button').forEach(b => b.onclick = () => show(+b.dataset.k));
+  }
+  $('sl-prev').onclick = () => show(cur - 1); $('sl-next').onclick = () => show(cur + 1);
+  document.addEventListener('keydown', e => {
+    if (!visible || e.target.closest('input,select,textarea')) return;
+    if (e.key === 'ArrowRight') show(cur + 1); if (e.key === 'ArrowLeft') show(cur - 1);
+  });
+  new IntersectionObserver(es => { visible = es[0].isIntersecting; }).observe(cv);
+  window.addEventListener('resize', fit);
+  // ?slidet=8 freezes the slide at second 8 (fast-forwarding through the earlier frames): for screenshots
+  const fixedT = +new URLSearchParams(location.search).get('slidet') || null;
+  let warmed = false;
+  function loop(now) {
+    if (visible) {
+      if (fixedT && !warmed) { for (let k = 0; k <= fixedT * 30; k++) slides[cur].draw(k / 30, st); warmed = true; }
+      ctx.clearRect(0, 0, W, H); slides[cur].draw(fixedT || (now - t0) / 1000, st);
+    }
+    requestAnimationFrame(loop);
+  }
+  fit(); show((+new URLSearchParams(location.search).get('slide') || 1) - 1); requestAnimationFrame(loop);
+})();
+</script>
+
 
 </body>
 </html>
