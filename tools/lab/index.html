@@ -263,6 +263,49 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       </ol>
     </div>
   </section>
+  <!-- ===== under the hood: worker-pool model ===== -->
+  <section class="card" id="model-card">
+    <h2>Under the hood: a Go worker pool, in slow motion</h2>
+    <p class="hint" style="margin:0 0 10px">A <b>model</b>, not live data: it simulates what d2 (or oha) and ingest do with the CPU, using the numbers you set. The defaults reproduce your load test's plateau (~78k/s) and its latency at 256 connections (~3.3 ms vs 3.6 ms measured). With 1 worker the real system is faster, because the sender and ingest run on different cores at the same time, which this model lumps together. Drag <b>workers</b> from 1 to 256 and watch the line in front of the cores.</p>
+    <div class="row" style="gap:14px">
+      <label>workers (goroutines) <select id="m-w">
+        <option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option><option>32</option><option>64</option><option>128</option><option>256</option></select></label>
+      <label>CPU cores <input id="m-c" type="number" value="8" min="1" max="16"></label>
+      <label>CPU per request (µs) <input id="m-cpu" type="number" value="100" min="5" max="2000"></label>
+      <label>network wait (µs) <input id="m-wait" type="number" value="200" min="0" max="20000"></label>
+      <label>sim feeds (events/s, 0 = as fast as possible) <input id="m-rate" type="number" value="0" min="0" style="width:120px"></label>
+      <label>slow motion <select id="m-speed"><option value="0.25">4000× slower</option><option value="1" selected>1000× slower</option><option value="4">250× slower</option><option value="20">50× slower</option></select></label>
+    </div>
+    <canvas id="m-canvas" style="width:100%;height:auto;display:block;margin-top:12px" aria-label="Animated model of a Go worker pool"></canvas>
+    <div class="legend" style="margin-top:6px">
+      <span><i class="ball" style="background:var(--text-3)"></i>idle: waiting for a job</span>
+      <span><i class="ball" style="background:var(--warn)"></i>runnable: has work, waiting for a free core</span>
+      <span><i class="ball" style="background:var(--sim)"></i>running on a core (encode, send, parse reply)</span>
+      <span><i class="ball" style="background:var(--oha)"></i>parked: waiting for ingest's reply (uses no CPU)</span>
+    </div>
+    <div class="grid tiles" style="margin-top:10px">
+      <div class="tile card" style="--c:var(--sim)"><div class="k">throughput (model)</div><div class="v" id="m-thr">0</div><div class="sub">requests per second</div></div>
+      <div class="tile card" style="--c:var(--oha)"><div class="k">avg time per request</div><div class="v" id="m-lat">0</div><div class="sub" id="m-lat2">from taking the job to done</div></div>
+      <div class="tile card" style="--c:var(--ingest)"><div class="k">cores busy</div><div class="v" id="m-busy">0%</div><div class="sub">all busy = saturated</div></div>
+      <div class="tile card" style="--c:var(--warn)"><div class="k">waiting for a core</div><div class="v" id="m-rq">0</div><div class="sub">goroutines in the run queue</div></div>
+    </div>
+    <p class="hint" id="m-formula" style="font-family:var(--mono)"></p>
+    <div class="grid g2" style="margin-top:6px">
+      <div><div class="legend"><span><i style="background:var(--sim)"></i>max throughput vs workers (formula)</span></div><div class="chart-wrap" style="height:190px"><canvas id="m-c1"></canvas></div></div>
+      <div><div class="legend"><span><i style="background:var(--oha)"></i>time per request vs workers (formula)</span></div><div class="chart-wrap" style="height:190px"><canvas id="m-c2"></canvas></div></div>
+    </div>
+    <details style="margin-top:12px">
+      <summary style="cursor:pointer;font-weight:600">How Go runs this (read me once)</summary>
+      <ul class="hint" style="line-height:1.6">
+        <li><b>Goroutine (G)</b>: a lightweight thread of your program, a few KB of memory. d2 starts 1 producer + N workers. Ingest starts one per connection.</li>
+        <li><b>Core / P</b>: Go runs at most <code>GOMAXPROCS</code> goroutines at the same instant, one per core (8 on your laptop). Everything else waits in a <b>run queue</b> (the amber dots).</li>
+        <li><b>Parked on the network</b>: when a goroutine waits for a reply, Go takes it off the core and hands the socket to the <b>netpoller</b> (Linux <code>epoll</code>). The core immediately runs another goroutine. That's why 256 waiting goroutines cost almost nothing, and why adding workers helps <i>while the cores still have idle time</i>.</li>
+        <li><b>The knee</b>: once every core is busy, more workers just make the run queue longer. Throughput stays flat; time per request grows in proportion to the queue. Formula: throughput = min(W ÷ (cpu + wait), cores ÷ cpu).</li>
+        <li><b>The channel</b> (left): the bounded queue between the producer and the workers. Full means workers are the bottleneck; empty means the producer (the sim) is.</li>
+        <li><b>In the real lab</b>, the sender and ingest share the same 8 cores, so their CPU work is lumped together here as "CPU per request".</li>
+      </ul>
+    </details>
+  </section>
 </main>
 
 <script>
@@ -665,5 +708,183 @@ requestAnimationFrame(frame);
 tick();
 setInterval(tick, 1000);
 </script>
+<script>
+/* ===== worker-pool model: a tiny discrete-time simulation, drawn on a canvas ===== */
+(() => {
+  const cv = $('m-canvas'), ctx = cv.getContext('2d');
+  const W0 = 1200, H0 = 330;
+  const DT = 2;                       // model microseconds per simulation step
+  let M;                              // model state
+  const jitter = () => 0.5 + Math.random();   // real requests vary: ±50% around the average
+  function params() {
+    return {W: +val('m-w'), C: Math.max(1, Math.min(16, +val('m-c') || 8)), cpu: Math.max(5, +val('m-cpu') || 100),
+            wait: Math.max(0, +val('m-wait') || 0), rate: Math.max(0, +val('m-rate') || 0), speed: +val('m-speed')};
+  }
+  function reset() {
+    const p = params();
+    M = {...p, t: 0, queue: 100, qcap: 100, prodAcc: 0, blocked: false,
+         workers: Array.from({length: p.W}, () => ({state: 'idle', need: 0, rem: 0, phase: 0, start: 0})),
+         cores: Array(p.C).fill(-1), runq: [], done: [], lat: [], busyAcc: 0, busyN: 0};
+    drawCharts();
+  }
+  function step() {
+    const m = M;
+    m.t += DT;
+    // producer: the sim writing events into the channel
+    if (m.rate === 0) m.queue = m.qcap;
+    else { m.prodAcc += m.rate * DT / 1e6; const add = Math.floor(m.prodAcc); m.prodAcc -= add; m.blocked = m.queue + add > m.qcap; m.queue = Math.min(m.qcap, m.queue + add); }
+    // cores: running goroutines use CPU
+    for (let c = 0; c < m.cores.length; c++) {
+      const i = m.cores[c]; if (i < 0) continue;
+      const w = m.workers[i]; w.need -= DT;
+      if (w.need <= 0) {
+        m.cores[c] = -1;
+        if (w.phase === 0) { w.state = 'net'; w.rem = m.wait * jitter(); }            // sent: park until the reply
+        else { w.state = 'idle'; m.done.push(m.t); m.lat.push(m.t - w.start); }      // reply handled: done
+      }
+    }
+    // network: parked goroutines wake when the reply arrives
+    for (let i = 0; i < m.workers.length; i++) {
+      const w = m.workers[i];
+      if (w.state === 'net') { w.rem -= DT; if (w.rem <= 0) { w.state = 'runnable'; w.phase = 1; w.need = m.cpu / 2 * jitter(); m.runq.push(i); } }
+    }
+    // idle workers take the next job from the channel
+    for (let i = 0; i < m.workers.length; i++) {
+      const w = m.workers[i];
+      if (w.state === 'idle' && m.queue > 0) { m.queue--; w.state = 'runnable'; w.phase = 0; w.need = m.cpu / 2 * jitter(); w.start = m.t; m.runq.push(i); }
+    }
+    // scheduler: free cores pick goroutines from the run queue, first come first served
+    for (let c = 0; c < m.cores.length; c++) {
+      if (m.cores[c] < 0 && m.runq.length) { const i = m.runq.shift(); m.cores[c] = i; m.workers[i].state = 'running'; }
+    }
+    m.busyAcc += m.cores.filter(x => x >= 0).length / m.cores.length; m.busyN++;
+    const cut = m.t - 20000;                                                          // 20 ms sliding window
+    while (m.done.length && m.done[0] < cut) { m.done.shift(); m.lat.shift(); }
+  }
+  /* ---- drawing ---- */
+  function fit() {
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || W0;
+    cv.width = w * dpr; cv.height = w * H0 / W0 * dpr;
+    ctx.setTransform(cv.width / W0, 0, 0, cv.height / H0, 0, 0);
+  }
+  function box(x, y, w, h, stroke, fill, r = 12) {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = stroke; ctx.stroke();
+  }
+  function text(t, x, y, color, size = 12, weight = 600, align = 'center') {
+    ctx.fillStyle = color; ctx.font = `${weight} ${size}px Inter, sans-serif`; ctx.textAlign = align; ctx.fillText(t, x, y);
+  }
+  function arrow(x1, y1, x2, y2, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    const a = Math.atan2(y2 - y1, x2 - x1); ctx.beginPath(); ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - 8 * Math.cos(a - .5), y2 - 8 * Math.sin(a - .5)); ctx.lineTo(x2 - 8 * Math.cos(a + .5), y2 - 8 * Math.sin(a + .5)); ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+  }
+  const soft = v => `color-mix(in srgb, ${css(v)} 12%, ${css('--surface')})`;
+  const stateColor = s => css({idle: '--text-3', runnable: '--warn', running: '--sim', net: '--oha'}[s]);
+  function draw() {
+    const m = M, t2 = css('--text-2'), tx = css('--text'), edge = css('--edge');
+    ctx.clearRect(0, 0, W0, H0);
+    // 1. producer
+    box(10, 120, 120, 80, css('--sim'), soft('--sim'));
+    text('sim → stdin', 70, 148, tx, 13, 700); text('producer', 70, 168, t2, 11, 500); text('goroutine', 70, 183, t2, 11, 500);
+    if (m.blocked) text('blocked: channel full', 70, 215, css('--warn'), 11, 700);
+    arrow(132, 160, 160, 160, edge);
+    // 2. channel: 100 slots
+    box(162, 70, 236, 180, edge, css('--surface-2'));
+    text(`channel  ${m.queue}/${m.qcap}`, 280, 92, tx, 13, 700);
+    for (let k = 0; k < m.qcap; k++) {
+      const cx = 176 + (k % 20) * 10.6, cy = 108 + Math.floor(k / 20) * 22;
+      ctx.fillStyle = k < m.queue ? css('--pool') : css('--grid'); ctx.beginPath(); ctx.roundRect(cx, cy, 8, 16, 2); ctx.fill();
+    }
+    text(m.queue >= m.qcap - 2 ? 'full → workers are the bottleneck' : m.queue <= 2 ? 'empty → the sim is the bottleneck' : 'partly full', 280, 236, t2, 11, 500);
+    arrow(400, 160, 428, 160, edge);
+    // 3. worker goroutines
+    const n = m.workers.length, cols = n <= 16 ? n : 16, rows = Math.ceil(n / cols);
+    const gw = 260, gx = 432, size = Math.min(28, gw / cols, 186 / rows), gh = rows * size, gy = 165 - gh / 2;
+    box(gx - 8, 40, gw + 16, 240, edge, css('--surface-2'));
+    text(`${n} worker goroutine${n > 1 ? 's' : ''}`, gx + gw / 2, 62, tx, 13, 700);
+    m.workers.forEach((w, i) => {
+      const cx = gx + (gw - cols * size) / 2 + (i % cols) * size + size / 2, cy = gy + Math.floor(i / cols) * size + size / 2;
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(3, size * 0.36), 0, Math.PI * 2);
+      ctx.fillStyle = stateColor(w.state); ctx.fill();
+    });
+    const counts = {idle: 0, runnable: 0, running: 0, net: 0}; m.workers.forEach(w => counts[w.state]++);
+    text(`idle ${counts.idle} · runnable ${counts.runnable} · running ${counts.running} · parked ${counts.net}`, gx + gw / 2, 270, t2, 11, 500);
+    // 4. Go scheduler: run queue + cores
+    const sx = 722;
+    box(sx, 40, 250, 240, edge, css('--surface-2'));
+    text(`Go scheduler · ${m.cores.length} core${m.cores.length > 1 ? 's' : ''} (GOMAXPROCS)`, sx + 125, 62, tx, 13, 700);
+    text(`run queue: ${m.runq.length} waiting for a core`, sx + 125, 84, m.runq.length ? css('--warn') : t2, 11, 600);
+    const shown = Math.min(m.runq.length, 40);
+    for (let k = 0; k < shown; k++) { ctx.beginPath(); ctx.arc(sx + 18 + (k % 20) * 11, 98 + Math.floor(k / 20) * 11, 4, 0, Math.PI * 2); ctx.fillStyle = css('--warn'); ctx.fill(); }
+    if (m.runq.length > 40) text(`+${m.runq.length - 40}`, sx + 238, 103, css('--warn'), 11, 700, 'right');
+    const cn = m.cores.length, cw = Math.min(54, 226 / Math.min(cn, 4)), perRow = Math.min(cn, 4);
+    for (let c = 0; c < cn; c++) {
+      const x = sx + 12 + (c % perRow) * (cw + 3), y = 130 + Math.floor(c / perRow) * 44, busy = m.cores[c] >= 0;
+      box(x, y, cw, 38, busy ? css('--sim') : edge, busy ? soft('--sim') : css('--surface'), 8);
+      text(`core ${c}`, x + cw / 2, y + 15, t2, 10, 600);
+      text(busy ? `G${m.cores[c] + 1}` : 'idle', x + cw / 2, y + 31, busy ? tx : t2, 11, 700);
+    }
+    // netpoller
+    text(`netpoller (epoll): ${counts.net} parked`, sx + 125, 268, css('--oha'), 11, 700);
+    arrow(974, 160, 1004, 160, edge);
+    // 5. ingest
+    box(1006, 110, 180, 100, css('--ingest'), soft('--ingest'));
+    text('ingest', 1096, 140, tx, 13, 700);
+    text(`replies after ${m.wait} µs`, 1096, 162, t2, 11, 500);
+    text('(network + its own work)', 1096, 178, t2, 11, 500);
+  }
+  /* ---- stats, formula, charts ---- */
+  const XS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+  const thrF = (W, p) => Math.min(W / (p.cpu + p.wait), p.C / p.cpu) * 1e6;
+  const latF = (W, p) => Math.max(p.cpu + p.wait, W * p.cpu / p.C) / 1000;
+  const mk = (id, label, unit) => new Chart($(id), {type: 'line', data: {labels: XS.map(String), datasets: [{label, data: [], tension: 0, pointRadius: [], pointBackgroundColor: []}]},
+    options: (() => { const o = baseOpts(unit); o.scales.x = {type: 'category', title: {display: true, text: 'workers'}, ticks: {}}; o.scales.y.suggestedMax = undefined; return o; })()});
+  const c1 = mk('m-c1', 'max throughput', 'requests / s'), c2 = mk('m-c2', 'time per request', 'ms');
+  c2.options.scales.y.ticks = {callback: v => v.toFixed(2)};
+  c2.options.plugins.tooltip.callbacks.label = c => ` time per request: ${c.parsed.y.toFixed(3)} ms`;
+  function drawCharts() {
+    const p = params();
+    for (const [ch, f, color] of [[c1, thrF, '--sim'], [c2, latF, '--oha']]) {
+      const ds = ch.data.datasets[0];
+      ds.data = XS.map(W => f(W, p)); ds.borderColor = css(color);
+      ds.pointRadius = XS.map(W => W === p.W ? 7 : 3); ds.pointBackgroundColor = XS.map(W => W === p.W ? css(color) : css('--surface'));
+      ch.options.scales.x.grid = ch.options.scales.y.grid = {color: css('--grid')};
+      ch.update('none');
+    }
+    const knee = p.C * (p.cpu + p.wait) / p.cpu;
+    $('m-formula').textContent =
+      `max throughput = min(workers ÷ (cpu + wait), cores ÷ cpu) = min(${p.W} ÷ ${p.cpu + p.wait} µs, ${p.C} ÷ ${p.cpu} µs) = ${fmt(thrF(p.W, p))}/s` +
+      `   ·   knee at workers ≈ cores × (cpu + wait) ÷ cpu = ${knee.toFixed(0)}` +
+      (p.W > knee ? `   ·   ${p.W} workers is past the knee: extra workers only lengthen the run queue` : '');
+  }
+  function stats() {
+    const m = M, win = Math.min(20000, m.t);
+    $('m-thr').textContent = win > 2000 ? fmt(m.done.length / (win / 1e6)) : '…';
+    const avg = m.lat.length ? m.lat.reduce((a, b) => a + b, 0) / m.lat.length : 0;
+    $('m-lat').textContent = avg ? (avg / 1000).toFixed(3) + ' ms' : '…';
+    $('m-lat2').textContent = avg ? `of which ${Math.max(0, (avg - m.cpu - m.wait) / 1000).toFixed(3)} ms waiting in line` : 'from taking the job to done';
+    const busyNow = m.cores.filter(x => x >= 0).length / m.cores.length;
+    $('m-busy').textContent = Math.round(100 * (m.busyN ? m.busyAcc / m.busyN : busyNow)) + '%'; m.busyAcc = m.busyN = 0;
+    $('m-rq').textContent = m.runq.length;
+  }
+  for (const id of ['m-w', 'm-c', 'm-cpu', 'm-wait', 'm-rate']) $(id).addEventListener('change', reset);
+  $('m-speed').addEventListener('change', () => { M.speed = +val('m-speed'); });
+  new MutationObserver(drawCharts).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+  window.addEventListener('resize', fit);
+  let last = performance.now(), visible = true;
+  new IntersectionObserver(es => { visible = es[0].isIntersecting; }).observe(cv);
+  function loop(now) {
+    const real = Math.min(0.05, (now - last) / 1000); last = now;
+    if (visible) {
+      const steps = Math.ceil(M.speed * 1000 * real / DT);    // speed = model ms per real second
+      for (let k = 0; k < steps; k++) step();
+      draw();
+    }
+    requestAnimationFrame(loop);
+  }
+  reset(); fit(); setInterval(stats, 500); requestAnimationFrame(loop);
+})();
+</script>
+
 </body>
 </html>
