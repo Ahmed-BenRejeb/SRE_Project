@@ -165,7 +165,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <div class="zoombar" data-zoom="zw-flow"></div>
     </div>
     <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
-    <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). Step 8 adds the trigger that reads them.</p>
+    <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). The trigger reads them as consumer group <code>trigger</code>, skips duplicate event_ids, and builds the live spectrum below.</p>
   </div>
 
   <!-- ===== live topic view ===== -->
@@ -173,6 +173,15 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
     <div class="card-head"><h2 style="margin:0">Inside Redpanda: topic <span id="tp-name">raw-events</span></h2><span class="hint" id="tp-sum" style="margin:0"></span><div class="zoombar" data-zoom="zw-topic"></div></div>
     <div class="zoom-wrap" id="zw-topic"><div class="zoom-inner"><svg id="topic" viewBox="0 0 1200 90" style="width:100%;height:auto;display:block" role="img" aria-label="Partitions of the topic as logs, with consumer group positions"></svg></div></div>
     <p class="hint">Live from Redpanda's metrics. Each row is one <b>partition</b>, an append-only log; each cell is one message, numbered by its <b>offset</b>. <b>HW</b> (high watermark) = the next offset to be written. ▲ = where a consumer group reads next (its committed offset). <b>Lag</b> = HW − committed.</p>
+  </section>
+
+  <!-- ===== live spectrum from the trigger (step 8) ===== -->
+  <section class="card" id="spec-card" style="display:none">
+    <div class="card-head"><h2 style="margin:0">Live dimuon spectrum (trigger)</h2><span class="hint" id="spec-sum" style="margin:0"></span></div>
+    <div class="chart-wrap" style="height:340px"><canvas id="c-spec" aria-label="Live dimuon invariant mass histogram, log-log"></canvas></div>
+    <p class="hint">Straight from the trigger's memory (<code>GET /histogram</code>, every 3 s). Same bins and the same physics code as the step 1 plot.
+      The peaks fill in as events arrive: J/ψ first (it's the most common), the Z last. To prove the match bin by bin, stop the trigger and run
+      <code>cd trigger && uv run compare.py</code>. <b>Duplicates</b> = events already in the histogram (a replay or a retry), skipped by <code>event_id</code>.</p>
   </section>
 
   <!-- ===== controls ===== -->
@@ -284,6 +293,9 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>Graceful stop vs kill -9.</b> During a run, stop ingest with SIGTERM, restart it; then repeat with kill -9. Why is one verdict exact and the other "unknown"?</li>
         <li><b>Noisy neighbour.</b> Run the sim at 3000/s, then oha at 8 connections. Does the sim keep its rate?</li>
         <li><b>Kill Redpanda mid-run (step 7).</b> Run the sim at 1000/s, then ☠ kill -9 Redpanda. What does ingest answer now, what does the sender count, and does the verdict stay a match? Then Start it again.</li>
+        <li><b>Live spectrum (step 8).</b> Start Redpanda, ingest, trigger. Sender d2 × 16, rate 0, limit 2,000,000: watch J/ψ appear first, then Υ, then the Z. Stop the trigger and run <code>uv run compare.py</code>: 0 bins should differ.</li>
+        <li><b>Replay = duplicates.</b> Run the same start/limit again. Kafka's count doubles; the trigger's <i>duplicates</i> climbs and the histogram doesn't move. Why is that only possible because <code>event_id</code> is deterministic?</li>
+        <li><b>kill -9 the trigger mid-run.</b> Then Start it. How long until it consumes again (watch its log for "assigned"), and why ~45 s? Does compare.py still match? It re-read the messages since its last checkpoint: why weren't they counted twice?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -380,6 +392,7 @@ function applyTheme() {
   set(charts.rate.data.datasets[0], '--sim', .08); set(charts.rate.data.datasets[1], '--ingest', .06);
   set(charts.lag.data.datasets[0], '--sim', .10); set(charts.lag.data.datasets[1], '--pool', 0);
   set(charts.oha.data.datasets[0], '--oha'); set(charts.oha.data.datasets[1], '--ref');
+  if (charts.spec) set(charts.spec.data.datasets[0], '--trigger', .12);
   charts.oha.options.elements.point.borderColor = css('--surface');
   for (const c of Object.values(charts)) {
     for (const ax of Object.values(c.options.scales)) {
@@ -419,6 +432,33 @@ const charts = {
       o.scales.x = {type: 'category', title: {display: true, text: 'concurrent connections'}, ticks: {}};
       o.elements.point = {radius: 5, hoverRadius: 7, borderWidth: 2}; return o; })()}),
 };
+
+const PEAKS = {'η': 0.548, 'ρ/ω': 0.78, 'φ': 1.019, 'J/ψ': 3.097, "ψ'": 3.686, 'Υ': 9.46, 'Z': 91.19};
+charts.spec = new Chart($('c-spec'), {type: 'line', data: {datasets: [{label: 'pairs per bin', data: [], stepped: 'middle', fill: 'origin', borderWidth: 1.5}]},
+  options: (() => { const o = baseOpts('pairs per bin');
+    o.scales.x = {type: 'logarithmic', min: 0.25, max: 300, title: {display: true, text: 'dimuon invariant mass  m(μ⁺μ⁻)  [GeV]'},
+                  ticks: {callback: v => [0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 100, 200].includes(+v.toPrecision(2)) ? v : ''}};
+    o.scales.y = {type: 'logarithmic', min: 0.8, title: {display: true, text: 'pairs per bin'}, ticks: {callback: v => /^1/.test(String(v)) ? fmt(v) : ''}};
+    o.plugins.tooltip.callbacks = {title: c => c[0].parsed.x.toFixed(3) + ' GeV', label: c => ` ${fmt(c.parsed.y)} pairs`};
+    o.elements.line.tension = 0; return o; })(),
+  plugins: [{id: 'peaks', afterDatasetsDraw(c) {
+    const {ctx, chartArea: a, scales: {x}} = c; ctx.save(); ctx.fillStyle = css('--text-2'); ctx.font = '600 12px Inter'; ctx.textAlign = 'center';
+    for (const [n, m] of Object.entries(PEAKS)) ctx.fillText(n, x.getPixelForValue(m), a.top + 12);
+    ctx.restore(); }}]});
+async function pollSpectrum() {
+  const n = (pipe?.nodes || []).find(n => n.histogram_url);
+  $('spec-card').style.display = n ? '' : 'none';
+  if (!n) return;
+  try {
+    const h = await (await fetch(n.histogram_url)).json(), k = h.counts.length, r = Math.log(h.hi / h.lo) / k;
+    const data = [];
+    h.counts.forEach((v, i) => { if (v > 0) data.push({x: h.lo * Math.exp((i + 0.5) * r), y: v}); });
+    charts.spec.data.datasets[0].data = data; charts.spec.update('none');
+    const st = lastState?.generic?.[n.id];
+    setText('spec-sum', st ? `${fmt(st.selected)} pairs from ${fmt(st.events)} events · ${fmt(st.duplicates)} duplicates skipped · ${fmt(st.bad)} bad` : '');
+  } catch { setText('spec-sum', 'trigger not running'); }
+}
+setInterval(pollSpectrum, 3000);
 
 /* ---------------- flow diagram, built from pipeline.json ---------------- */
 const G = {x0: 12, colW: 232, w: 152, rows: [{top: 56, h: 104}, {top: 206, h: 66}]};
@@ -626,7 +666,8 @@ function updateFlow(s, r) {
       setText('v-' + n.id, st && n.primary ? fmt(st[n.primary]) : (st ? 'up' : '—'));
       const compact = (n.row || 0) > 0;     // compact nodes have no big number: put the primary counter first
       const others = st ? Object.entries(st).filter(([k, v]) => (compact || k !== n.primary) && typeof v === 'number')
-        .sort(([k]) => (k === n.primary ? -1 : 1)).slice(0, 2).map(([k, v]) => `${k} ${fmt(v)}`).join(' · ') : (n.sub || '');
+        .sort(([k]) => (k === n.primary ? -1 : 1)).slice(0, 2).map(([k, v]) => `${k} ${fmt(v)}`)
+        .reduce((a, x) => (a && (a + ' · ' + x).length > 24 ? a : a ? a + ' · ' + x : x), '') : (n.sub || '');   // what fits in the card
       setText('s-' + n.id, n.kafka ? (st ? `${st.partitions} partitions · lag ${fmt(st.max_lag)}` : 'not running') : others);
       setBadge(n.id, !!st || !!s.procs[n.id]);
     }
@@ -1003,7 +1044,8 @@ function renderTopic(s) {
       const committed = c === undefined ? 0 : c, lag = Math.max(0, hw - committed);
       const gx = x0 + (Math.max(committed, start) - start) * cw, gy = y + 34 + gi * 16, col = `var(${gColors[gi % gColors.length]})`;
       el('path', {d: `M${gx},${gy} l6,10 l-12,0 z`, fill: col}, svg);
-      el('text', {x: Math.min(hx + 40, 1190), y: gy + 9, class: 'small'}, svg,
+      const right = gx > 700;   // label beside the ▲: to its left near the end of the log, else to its right
+      el('text', {x: right ? gx - 10 : gx + 12, y: gy + 9, class: 'small', 'text-anchor': right ? 'end' : 'start'}, svg,
          `${g}: ${c === undefined ? 'nothing committed' : 'next read ' + fmt(committed)} · lag ${fmt(lag)}`);
     });
   });

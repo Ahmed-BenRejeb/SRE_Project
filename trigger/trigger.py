@@ -1,0 +1,286 @@
+"""Step 8: the live trigger. Reads raw-events from Redpanda and builds the dimuon spectrum live.
+
+    raw-events ──► consume batch ──► parse, dedupe by event_id ──► 2 opposite-charge muons?
+                                                                   └─► mass ──► histogram (RAM)
+    every --checkpoint-every s:  histogram + dedupe bitmap + offsets ──► one file, atomically
+    every --png-every s:         histogram ──► docs/img/dimuon_live.png
+
+Recovery: the checkpoint file is the source of truth for offsets, not Kafka's committed offsets.
+State and the offsets it covers are written together, in one atomic rename, so after a crash we
+resume from a point where "what we counted" and "where we are in the log" agree. Committing to
+Kafka afterwards only feeds the lag numbers in `rpk group describe` and the lab.
+
+Usage:  uv run trigger.py [--fresh] [--brokers localhost:19092] [--topic raw-events]
+"""
+
+import argparse
+import json
+import os
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
+
+from physics import BINS, MUON_MASS, pair_mass
+from plotting import save_plot
+
+ROOT = Path(__file__).resolve().parent.parent
+N_EVENTS = 61_540_413  # entries in the ROOT file; event_id is the entry number, so ids are < this
+
+
+def log(msg: str) -> None:
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+class State:
+    """Everything that must survive a restart, and must be saved *together*:
+    the histogram, which event_ids it already contains, and the log offsets it covers."""
+
+    def __init__(self, n_ids: int):
+        self.counts = np.zeros(len(BINS) - 1, dtype=np.int64)
+        self.seen = np.zeros(n_ids, dtype=bool)  # dedupe bitmap: 1 byte per id in RAM (61.5 MB)
+        self.offsets: dict[int, int] = {}       # partition -> next offset to read
+        # key order = display order in the lab card: primary (selected) first, then events, duplicates
+        self.c = dict(selected=0, events=0, duplicates=0, bad=0, messages=0, out_of_range=0)
+
+    def save(self, path: Path, topic: str) -> None:
+        tmp = path.with_suffix(".tmp")
+        parts = sorted(self.offsets)
+        with open(tmp, "wb") as f:
+            np.savez(f, counts=self.counts, seen=np.packbits(self.seen), n_ids=len(self.seen),
+                     parts=np.array(parts, dtype=np.int64),
+                     offs=np.array([self.offsets[p] for p in parts], dtype=np.int64),
+                     counters=json.dumps(self.c), topic=topic)
+            f.flush()
+            os.fsync(f.fileno())          # bytes are on disk before the rename makes them visible
+        os.replace(tmp, path)             # atomic: a reader sees the old file or the new one, never half
+        d = os.open(path.parent, os.O_DIRECTORY)
+        os.fsync(d)                       # make the rename itself durable
+        os.close(d)
+
+    @classmethod
+    def load(cls, path: Path, topic: str, n_ids: int) -> "State":
+        z = np.load(path)
+        if str(z["topic"]) != topic:
+            raise SystemExit(f"checkpoint {path} is for topic {z['topic']}, not {topic}: use --fresh")
+        s = cls(int(z["n_ids"]))
+        s.counts = z["counts"].copy()
+        s.seen = np.unpackbits(z["seen"], count=int(z["n_ids"])).astype(bool)
+        s.offsets = {int(p): int(o) for p, o in zip(z["parts"], z["offs"])}
+        s.c = json.loads(str(z["counters"]))
+        return s
+
+
+def parse(raw: bytes):
+    """Return (event_id, pair) for a valid v1 event, where pair is None unless the event has
+    exactly two opposite-charge muons. Raise ValueError/KeyError/TypeError for a bad message.
+    Ingest already validated it; we check again because a topic accepts bytes from anyone
+    (your rpk messages, an old producer...). One bad message must not crash the consumer."""
+    ev = json.loads(raw)
+    if ev["v"] != 1:
+        raise ValueError("unknown version")
+    eid, muons = ev["event_id"], ev["muons"]
+    if type(eid) is not int or eid < 0 or not isinstance(muons, list):
+        raise ValueError("bad event_id or muons")
+    if len(muons) != 2:
+        return eid, None
+    a, b = muons
+    if a["charge"] == b["charge"]:
+        return eid, None
+    return eid, (float(a["pt"]), float(a["eta"]), float(a["phi"]),
+                 float(b["pt"]), float(b["eta"]), float(b["phi"]))
+
+
+def apply_batch(state: State, msgs) -> None:
+    pairs = []
+    c = state.c
+    for m in msgs:
+        if m.error():
+            if m.error().code() != KafkaError._PARTITION_EOF:
+                log(f"consume error: {m.error()}")
+            continue
+        state.offsets[m.partition()] = m.offset() + 1
+        c["messages"] += 1
+        try:
+            eid, pair = parse(m.value())
+        except (ValueError, KeyError, TypeError) as e:
+            c["bad"] += 1
+            if c["bad"] <= 5:
+                log(f"bad message p{m.partition()}@{m.offset()}: {e!r}  {m.value()[:80]!r}")
+            continue
+        if eid >= len(state.seen):
+            c["out_of_range"] += 1
+            continue
+        if state.seen[eid]:                 # already in the histogram: a replay or a producer retry
+            c["duplicates"] += 1
+            continue
+        state.seen[eid] = True
+        c["events"] += 1
+        if pair:
+            pairs.append(pair)
+    if pairs:
+        p = np.array(pairs, dtype=np.float64).astype(np.float32)  # back to the exact float32 values
+        mass = np.full(len(p), MUON_MASS, dtype=np.float32)
+        m = pair_mass((p[:, 0], p[:, 1], p[:, 2], mass), (p[:, 3], p[:, 4], p[:, 5], mass))
+        state.counts += np.histogram(m, bins=BINS)[0]
+        c["selected"] += len(pairs)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--brokers", default="localhost:19092")
+    ap.add_argument("--topic", default="raw-events")
+    ap.add_argument("--group", default="trigger")
+    ap.add_argument("--checkpoint", type=Path, default=ROOT / "trigger" / "state" / "checkpoint.npz")
+    ap.add_argument("--checkpoint-every", type=float, default=5.0, help="seconds")
+    ap.add_argument("--png", type=Path, default=ROOT / "docs" / "img" / "dimuon_live.png")
+    ap.add_argument("--png-every", type=float, default=10.0, help="seconds")
+    ap.add_argument("--addr", default="127.0.0.1:8092", help="host:port for GET /stats, /histogram, /plot.png")
+    ap.add_argument("--fresh", action="store_true", help="delete the checkpoint and start from offset 0")
+    args = ap.parse_args()
+
+    args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    if args.fresh and args.checkpoint.exists():
+        args.checkpoint.unlink()
+        log(f"--fresh: deleted {args.checkpoint}")
+    if args.checkpoint.exists():
+        state = State.load(args.checkpoint, args.topic, N_EVENTS)
+        log(f"restored checkpoint: {state.c['events']:,} events, offsets {state.offsets}")
+    else:
+        state = State(N_EVENTS)
+        log("no checkpoint: starting from the beginning of the topic")
+    restored = dict(state.offsets)
+
+    consumer = Consumer({
+        "bootstrap.servers": args.brokers,
+        "group.id": args.group,
+        "enable.auto.commit": False,      # we commit ourselves, only after a checkpoint
+        "auto.offset.reset": "earliest",
+    })
+
+    # Fail loudly if the checkpoint doesn't belong to this topic's history (e.g. topic recreated).
+    for p, off in restored.items():
+        lo, hi = consumer.get_watermark_offsets(TopicPartition(args.topic, p), timeout=10)
+        if off > hi:
+            raise SystemExit(f"checkpoint says partition {p} offset {off}, but the topic ends at {hi}: "
+                             f"was the topic recreated? Run with --fresh.")
+        if off < lo:
+            log(f"WARNING: partition {p}: offsets {off}..{lo - 1} were deleted by retention before "
+                f"we read them: {lo - off:,} events lost to the histogram")
+
+    def on_assign(c, parts):
+        # Our checkpoint decides where to read, not the group's committed offset.
+        for tp in parts:
+            tp.offset = state.offsets.get(tp.partition, OFFSET_BEGINNING)
+        log("assigned " + ", ".join(f"p{tp.partition}@{'start' if tp.offset < 0 else tp.offset}" for tp in parts))
+        c.assign(parts)
+
+    def on_revoke(c, parts):
+        log("revoked " + ", ".join(f"p{tp.partition}" for tp in parts))
+
+    consumer.subscribe([args.topic], on_assign=on_assign, on_revoke=on_revoke)
+
+    lock = threading.Lock()
+    info = dict(checkpoints=0, last_checkpoint_ns=0, checkpoint_ms=0.0, pngs=0)
+    started_ns = time.time_ns()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code, body: bytes, ctype="application/json"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Access-Control-Allow-Origin", "*")   # the lab page fetches /histogram
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/stats":
+                with lock:
+                    out = dict(state.c, in_histogram=int(state.counts.sum()), **info,
+                               offsets={str(k): v for k, v in sorted(state.offsets.items())})
+                out.update(started_ns=started_ns, pid=os.getpid())
+                self._send(200, json.dumps(out).encode())
+            elif self.path == "/histogram":
+                with lock:
+                    counts = state.counts.tolist()
+                body = {"lo": float(BINS[0]), "hi": float(BINS[-1]), "counts": counts}
+                self._send(200, json.dumps(body).encode())
+            elif self.path.split("?")[0] == "/plot.png" and args.png.exists():
+                self._send(200, args.png.read_bytes(), "image/png")
+            else:
+                self._send(404, b'{"error":"not found"}')
+
+        def log_message(self, *a):
+            pass
+
+    host, port = args.addr.rsplit(":", 1)
+    httpd = ThreadingHTTPServer((host, int(port)), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    log(f"stats on http://{args.addr}/stats · topic {args.topic} · group {args.group}")
+
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+
+    saved_at = state.c["messages"]  # nothing new since the last checkpoint -> skip writing it
+
+    def checkpoint():
+        nonlocal saved_at
+        if state.c["messages"] == saved_at and args.checkpoint.exists():
+            return
+        t = time.perf_counter()
+        with lock:
+            state.save(args.checkpoint, args.topic)
+            offs = [TopicPartition(args.topic, p, o) for p, o in state.offsets.items()]
+            saved_at = state.c["messages"]
+        info.update(checkpoints=info["checkpoints"] + 1, last_checkpoint_ns=time.time_ns(),
+                    checkpoint_ms=round((time.perf_counter() - t) * 1000, 1))
+        if offs:
+            try:   # after the checkpoint, never before: a committed offset must never be ahead of saved state
+                consumer.commit(offsets=offs, asynchronous=False)
+            except Exception as e:  # noqa: BLE001 (e.g. mid-rebalance) — harmless, we resume from the file
+                log(f"commit skipped: {e}")
+
+    def png():
+        with lock:
+            counts = state.counts.copy()
+            c = dict(state.c)
+        save_plot(counts, f"LIVE from Kafka · {c['events']:,} events · {c['selected']:,} opposite-charge pairs", args.png)
+        info["pngs"] += 1
+
+    next_ckpt = time.monotonic() + args.checkpoint_every
+    next_png = time.monotonic()
+    next_log, last_msgs = time.monotonic() + 5, state.c["messages"]
+    while not stop.is_set():
+        msgs = consumer.consume(num_messages=5000, timeout=0.5)
+        if msgs:
+            with lock:
+                apply_batch(state, msgs)
+        now = time.monotonic()
+        if now >= next_ckpt:
+            checkpoint()
+            next_ckpt = now + args.checkpoint_every
+        if now >= next_png:
+            png()
+            next_png = now + args.png_every
+        if now >= next_log:
+            c = state.c
+            log(f"messages={c['messages']:,} (+{(c['messages'] - last_msgs) / 5:,.0f}/s) events={c['events']:,} "
+                f"pairs={c['selected']:,} dup={c['duplicates']:,} bad={c['bad']:,}")
+            next_log, last_msgs = now + 5, c["messages"]
+
+    log("stopping: final checkpoint")
+    checkpoint()
+    png()
+    consumer.close()   # leave the group now, so a replacement gets the partitions without waiting ~45 s
+    c = state.c
+    log(f"final: messages={c['messages']:,} events={c['events']:,} pairs={c['selected']:,} "
+        f"dup={c['duplicates']:,} bad={c['bad']:,} in_histogram={int(state.counts.sum()):,}")
+
+
+if __name__ == "__main__":
+    main()
