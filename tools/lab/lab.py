@@ -172,6 +172,12 @@ class Lab:
     def node(self, nid):
         return next((n for n in self.load_pipeline().get("nodes", []) if n["id"] == nid), None)
 
+    def kafka_count(self):
+        """Messages in the topic of the first 'kafka' node (sum of partition high watermarks), or None."""
+        for nid, view in self.kafka.items():
+            return sum(view["partitions"].values())
+        return None
+
     def ingest_total(self):
         # ingest_live stays set after the process dies, until _watch_ingest moves its count into
         # ingest_closed (under the lock). So the total never dips and jumps back: no fake spikes.
@@ -189,7 +195,12 @@ class Lab:
         if err:
             return err
         self.ingest_live = None
-        self.ingest = subprocess.Popen([str(INGEST_BIN), "-addr", f":{INGEST_PORT}"],
+        cmd = [str(INGEST_BIN), "-addr", f":{INGEST_PORT}"]
+        k = next((n["kafka"] for n in self.load_pipeline().get("nodes", []) if n.get("kafka")), None)
+        if k:   # one source of truth: ingest produces to the topic the topic view shows
+            cmd += ["-topic", k["topic"], "-brokers", k.get("brokers", "localhost:19092")]
+        self.log("lab", "$ " + " ".join(cmd[1:]).join(["ingest ", ""]))
+        self.ingest = subprocess.Popen(cmd,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         proc = self.ingest
         threading.Thread(target=self._pump, args=(proc.stderr, "ingest", self._ingest_line),
@@ -250,7 +261,8 @@ class Lab:
             self.sender = sender
             self.run = {"rate": rate, "start": start, "limit": limit, "sender": sender,
                         "workers": workers if sender == "d2" else 1, "t_start": time.time(),
-                        "ingest_base": self.ingest_total(), "exact": True, "oha_during": False}
+                        "ingest_base": self.ingest_total(), "kafka_base": self.kafka_count(),
+                        "exact": True, "oha_during": False}
         if sender == "d2":
             self.log("lab", "$ " + " ".join(cmd[1:]) + f" | d2 -workers {workers}")
             self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -305,6 +317,8 @@ class Lab:
                      rejected=self.cur["rejected"], failed=self.cur["failed"],
                      abandoned=self.cur["abandoned"],
                      ingest_received=self.ingest_total() - r["ingest_base"])
+            k = self.kafka_count()
+            r["kafka_received"] = (k - r["kafka_base"]) if k is not None and r["kafka_base"] is not None else None
             self.runs.appendleft(r)
         self.log("lab", f"run finished: sender got accepted={r['sim_accepted']}, "
                         f"ingest received {r['ingest_received']}")
@@ -449,6 +463,8 @@ class Lab:
                 run.update(sent=self.cur["sent"], sim_accepted=self.cur["accepted"],
                            failed=self.cur["failed"], rejected=self.cur["rejected"],
                            ingest_received=self.ingest_total() - run["ingest_base"])
+                k = self.kafka_count()
+                run["kafka_received"] = (k - run["kafka_base"]) if k is not None and run["kafka_base"] is not None else None
             return {
                 "procs": {"ingest": alive(self.ingest), "sim": alive(self.sim), "d2": alive(self.d2),
                           "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},

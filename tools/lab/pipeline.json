@@ -153,8 +153,8 @@
     {
       "from": "ingest",
       "to": "redpanda",
-      "future": "step 7",
-      "label": "step 7"
+      "label": "acks=all",
+      "rate": "redpanda.produced"
     },
     {
       "from": "redpanda",

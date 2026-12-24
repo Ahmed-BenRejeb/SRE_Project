@@ -165,7 +165,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <div class="zoombar" data-zoom="zw-flow"></div>
     </div>
     <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
-    <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Today events stop at ingest: it validates, counts, answers 202, and drops them. Step 7 sends them on to Redpanda.</p>
+    <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). Step 8 adds the trigger that reads them.</p>
   </div>
 
   <!-- ===== live topic view ===== -->
@@ -264,7 +264,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 
   <section class="card scroll">
     <h2>Sim runs: sent vs received</h2>
-    <table><thead><tr><th>run</th><th>sender</th><th>rate</th><th>event_ids</th><th>sent</th><th>sender got 202</th><th>ingest received</th><th>failed</th><th>verdict</th></tr></thead>
+    <table><thead><tr><th>run</th><th>sender</th><th>rate</th><th>event_ids</th><th>sent</th><th>sender got 202</th><th>ingest received</th><th>in Kafka</th><th>failed</th><th>verdict</th></tr></thead>
     <tbody id="run-rows"></tbody></table>
     <div class="empty" id="run-empty">No finished runs yet.</div>
   </section>
@@ -283,6 +283,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>Little's Law.</b> oha at 1, 4, 16, 64, 256 connections. Where does measured stop following the dashed line, and what happens to p99 there?</li>
         <li><b>Graceful stop vs kill -9.</b> During a run, stop ingest with SIGTERM, restart it; then repeat with kill -9. Why is one verdict exact and the other "unknown"?</li>
         <li><b>Noisy neighbour.</b> Run the sim at 3000/s, then oha at 8 connections. Does the sim keep its rate?</li>
+        <li><b>Kill Redpanda mid-run (step 7).</b> Run the sim at 1000/s, then ☠ kill -9 Redpanda. What does ingest answer now, what does the sender count, and does the verdict stay a match? Then Start it again.</li>
+        <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
   </section>
@@ -614,7 +616,7 @@ function updateFlow(s, r) {
       const bar = $('bar-d2'); if (bar) { bar.setAttribute('width', on ? (G.w - 36) * s.sim.queued / s.d2_queue : 0); bar.setAttribute('fill', css('--pool')); }
     } else if (n.builtin === 'ingest') {
       setText('v-ingest', s.ingest ? fmt(s.ingest.accepted) : '—');
-      setText('s-ingest', s.ingest ? `accepted · ${fmt(s.ingest.rejected)} rejected` : (s.external ? 'port used by another process' : 'stopped'));
+      setText('s-ingest', s.ingest ? (s.ingest.kafka ? `202s · ${fmt(s.ingest.produce_failed || 0)} × 503` : `accepted · count-only mode`) : (s.external ? 'port used by another process' : 'stopped'));
       setBadge('ingest', s.procs.ingest);
     } else if (n.builtin === 'oha') {
       setText('s-oha', s.procs.oha ? 'running' : 'idle');
@@ -644,7 +646,15 @@ function verdict(r) {
   if (r.oha_during) return ['unknown', 'Unknown: load test ran during this run', 'oha traffic was counted by ingest too, so the totals are mixed.'];
   const d = r.ingest_received - r.sim_accepted;
   const ab = r.abandoned ? ` ${fmt(r.abandoned)} were abandoned in the d2 queue.` : '';
-  if (d === 0) return ['good', `Match: ${fmt(r.sim_accepted)} = ${fmt(r.ingest_received)}`, `Every 202 the sender got is in ingest's count. ${fmt(r.failed)} events failed and were not retried.${ab}`];
+  const kafka = r.kafka_received !== null && r.kafka_received !== undefined;
+  if (d === 0 && kafka && r.kafka_received !== r.ingest_received) {
+    const k = r.kafka_received - r.ingest_received;
+    return ['bad', `Mismatch at Kafka: Redpanda got ${fmt(r.kafka_received)}, ingest acknowledged ${fmt(r.ingest_received)}`,
+            k > 0 ? 'More messages in the topic than 202s: something else produced to it (rpk by hand?), or ingest timed out after Redpanda had already written the event (reply lost).'
+                  : 'Ingest answered 202 for events that are not in the topic. That breaks the 202 contract: look for a 202 sent before the ack.'];
+  }
+  if (d === 0) return ['good', kafka ? `Match: sender ${fmt(r.sim_accepted)} = ingest ${fmt(r.ingest_received)} = Kafka ${fmt(r.kafka_received)}` : `Match: ${fmt(r.sim_accepted)} = ${fmt(r.ingest_received)}`,
+                       (kafka ? 'Every 202 is an event Redpanda acknowledged (acks=all). ' : "Every 202 the sender got is in ingest's count. ") + `${fmt(r.failed)} events failed and were not retried.${ab}`];
   return ['bad', `Mismatch: ingest ${d > 0 ? 'has ' + fmt(d) + ' more' : 'is missing ' + fmt(-d)}`,
           d > 0 ? 'Ingest counted events the sender thinks failed: the reply was lost, not the request.' : 'The sender got 202s that ingest never counted.'];
 }
@@ -714,7 +724,7 @@ async function tick() {
     const [kind, title] = verdict(x);
     const mark = {good: '✓', bad: '✗', unknown: '?'}[kind], color = {good: '--good', bad: '--crit', unknown: '--warn'}[kind];
     const snd = x.sender === 'd2' ? `d2 × ${x.workers}` : 'python';
-    return `<tr><td>#${s.runs.length - i}</td><td>${snd}</td><td>${x.rate ? fmt(x.rate) + '/s' : 'max'}</td><td>${fmt(x.start)}…${fmt(x.start + x.sent - 1)}</td><td>${fmt(x.sent)}</td><td>${fmt(x.sim_accepted)}</td><td>${fmt(x.ingest_received)}</td><td>${fmt(x.failed)}</td><td style="text-align:left"><span style="color:var(${color});font-weight:800">${mark}</span> ${title}</td></tr>`;
+    return `<tr><td>#${s.runs.length - i}</td><td>${snd}</td><td>${x.rate ? fmt(x.rate) + '/s' : 'max'}</td><td>${fmt(x.start)}…${fmt(x.start + x.sent - 1)}</td><td>${fmt(x.sent)}</td><td>${fmt(x.sim_accepted)}</td><td>${fmt(x.ingest_received)}</td><td>${x.kafka_received === null || x.kafka_received === undefined ? '—' : fmt(x.kafka_received)}</td><td>${fmt(x.failed)}</td><td style="text-align:left"><span style="color:var(${color});font-weight:800">${mark}</span> ${title}</td></tr>`;
   }).join('');
 
   if (s.logs.length) {
@@ -970,7 +980,7 @@ function renderTopic(s) {
   const parts = Object.keys(view.partitions).map(Number).sort((a, b) => a - b);
   const groups = Object.keys(view.groups).sort();
   const gColors = ['--sim', '--oha', '--ingest', '--pool', '--trigger'];
-  const rowH = 46 + groups.length * 16, CELLS = 36, cw = 25, x0 = 120;
+  const rowH = 46 + groups.length * 16, CELLS = 33, cw = 25, x0 = 205;
   svg.setAttribute('viewBox', `0 0 1200 ${Math.max(90, 30 + parts.length * rowH)}`);
   const total = parts.reduce((a, p) => a + view.partitions[p], 0);
   $('tp-sum').textContent = parts.length ? `${fmt(total)} messages in ${parts.length} partitions · ${groups.length} consumer group${groups.length === 1 ? '' : 's'}` +
@@ -979,7 +989,7 @@ function renderTopic(s) {
     const hw = view.partitions[p], y = 20 + r * rowH, start = Math.max(0, hw - CELLS);
     el('text', {x: 10, y: y + 20, class: 'title', style: 'font-size:12px'}, svg, `partition ${p}`);
     el('text', {x: 10, y: y + 36, class: 'small'}, svg, `HW ${fmt(hw)}`);
-    if (start > 0) el('text', {x: x0 - 6, y: y + 20, 'text-anchor': 'end', class: 'small'}, svg, `… ${fmt(start)} older`);
+    if (start > 0) el('text', {x: x0 - 8, y: y + 20, 'text-anchor': 'end', class: 'small'}, svg, `… ${fmt(start)} older`);
     for (let o = start; o < hw; o++) {
       const x = x0 + (o - start) * cw;
       el('rect', {x, y: y + 4, width: cw - 3, height: 24, rx: 4, fill: `color-mix(in srgb, var(--kafka) ${o === hw - 1 ? 45 : 18}%, var(--surface))`, stroke: 'var(--kafka)', 'stroke-width': 1}, svg);
