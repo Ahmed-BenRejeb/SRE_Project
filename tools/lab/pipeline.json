@@ -8,6 +8,7 @@
     "      stats_url: JSON counters scraped every second; primary: which counter is shown big,",
     "      process.stop_cmd / kill_cmd: commands used instead of SIGTERM / SIGKILL (needed for docker containers),",
     "      container {cmd, stop_cmd, kill_cmd}: used instead of process when the lab runs with LAB_RUNTIME=containers (step 9),",
+    "      k8s {...}: fields that replace the node's own when the lab runs with LAB_RUNTIME=k8s ({node} = a node IP; kill_cmd ['lab:crikill', '<label>'] = SIGKILL via crictl),",
     "      kafka {prom_url, topic}: read partitions, consumer groups and lag from Redpanda's Prometheus metrics,",
     "      mode: only active for this sender (python|d2).",
     "      histogram_url: GET returning {lo, hi, counts} (log bins): shown as the live spectrum panel,",
@@ -82,7 +83,39 @@
         "prom_url": "http://localhost:19644/public_metrics",
         "topic": "raw-events"
       },
-      "primary": "messages"
+      "primary": "messages",
+      "k8s": {
+        "kafka": {
+          "prom_url": "http://{node}:30644/public_metrics",
+          "topic": "raw-events"
+        },
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/redpanda",
+            "--replicas=1"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/redpanda",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=redpanda"
+          ]
+        }
+      }
     },
     {
       "id": "trigger",
@@ -126,6 +159,36 @@
           "SIGKILL",
           "trigger"
         ]
+      },
+      "k8s": {
+        "stats_url": "http://{node}:30092/stats",
+        "histogram_url": "http://{node}:30092/histogram",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/trigger",
+            "--replicas=1"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/trigger",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=trigger"
+          ]
+        }
       }
     },
     {

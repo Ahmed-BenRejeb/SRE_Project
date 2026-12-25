@@ -1,0 +1,67 @@
+# trigger: it has state (the checkpoint), so a StatefulSet with its own PersistentVolumeClaim.
+# trigger-0 always gets PVC state-trigger-0 back, so a new pod resumes where the old one stopped.
+# replicas: 1 on purpose. Two triggers would split the partitions AND each keep its own
+# histogram + checkpoint: two half-histograms, neither correct (try it: an experiment in the lab).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: trigger
+  labels: {app: trigger}
+spec:
+  serviceName: trigger
+  replicas: 1
+  selector:
+    matchLabels: {app: trigger}
+  template:
+    metadata:
+      labels: {app: trigger}
+    spec:
+      terminationGracePeriodSeconds: 20   # time for the final checkpoint + LeaveGroup
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000                     # the kubelet makes the volume writable for this group
+      initContainers:
+        - name: create-topic
+          image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+          command: ["sh", "-c"]
+          args:
+            - until rpk topic create raw-events -p 3 -X brokers=redpanda:9092 ||
+                    rpk topic describe raw-events -X brokers=redpanda:9092 >/dev/null;
+              do echo "waiting for redpanda"; sleep 2; done
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+      containers:
+        - name: trigger
+          image: tier0-trigger
+          args: ["--brokers", "redpanda:9092", "--topic", "raw-events", "--addr", "0.0.0.0:8092",
+                 "--checkpoint", "/state/checkpoint.npz", "--png", "/tmp/img/dimuon_live.png"]
+          ports:
+            - {name: http, containerPort: 8092}
+          readinessProbe:
+            httpGet: {path: /stats, port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 768Mi}       # 61.5 MB bitmap + numpy + matplotlib; measure with kubectl top
+          volumeMounts:
+            - {name: state, mountPath: /state}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trigger
+  labels: {app: trigger}
+spec:
+  type: NodePort
+  selector: {app: trigger}
+  ports:
+    - {name: http, port: 8092, targetPort: http, nodePort: 30092}

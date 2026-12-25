@@ -2,6 +2,7 @@
 
     python3 tools/lab/lab.py                         # then open http://localhost:8800
     LAB_RUNTIME=containers python3 tools/lab/lab.py  # step 9: ingest/sim/trigger via docker compose
+    LAB_RUNTIME=k8s python3 tools/lab/lab.py         # steps 10-11: ingest/trigger/Redpanda are pods on k3d
 
 Standard library only. It runs the real binaries (ingest, detector-sim, d2, oha, and anything
 declared in pipeline.json) as child processes, scrapes JSON counters (GET /stats) and the sim's
@@ -31,6 +32,31 @@ PIPELINE = Path(os.environ["LAB_PIPELINE"]) if os.environ.get("LAB_PIPELINE") el
 RUNTIME = os.environ.get("LAB_RUNTIME", "local")
 COMPOSE = ["docker", "compose"]
 SIM_CONTAINER = os.environ.get("COMPOSE_PROJECT_NAME", "tier0") + "-sim-lab"   # name of the lab's sim run
+KUBE_CONTEXT = os.environ.get("KUBE_CONTEXT", "k3d-dev")
+K8S_NS = "tier0"
+# What the lab may scale from the browser (kind/name -> label of its pods). Nothing else.
+K8S_WORKLOADS = {"deployment/ingest": "app=ingest", "statefulset/trigger": "app=trigger",
+                 "statefulset/redpanda": "app=redpanda"}
+
+
+def kubectl(*args, timeout=6):
+    return subprocess.run(["kubectl", "--context", KUBE_CONTEXT, "-n", K8S_NS, *args],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def k8s_node_ip():
+    """Any node's IP works for a NodePort: kube-proxy opens the port on every node. On Linux the
+    k3d nodes are Docker containers on a bridge network your laptop can reach directly."""
+    try:
+        r = subprocess.run(["kubectl", "--context", KUBE_CONTEXT, "get", "nodes", "-o",
+                            "jsonpath={.items[0].status.addresses[?(@.type=='InternalIP')].address}"],
+                           capture_output=True, text=True, timeout=6)
+        return r.stdout.strip() or "127.0.0.1"
+    except (OSError, subprocess.TimeoutExpired):
+        return "127.0.0.1"
+
+
+NODE_IP = k8s_node_ip() if RUNTIME == "k8s" else None
 INGEST_DIR = ROOT / "ingest"
 INGEST_BIN = INGEST_DIR / "bin" / "ingest"
 D2_DIR = ROOT / "drills" / "d2"
@@ -39,7 +65,7 @@ SIM_DIR = ROOT / "detector-sim"
 SIM_PY = SIM_DIR / ".venv" / "bin" / "python"
 INGEST_PORT = int(os.environ.get("INGEST_PORT", "8090"))
 LAB_PORT = int(os.environ.get("LAB_PORT", "8800"))
-INGEST_URL = f"http://localhost:{INGEST_PORT}"
+INGEST_URL = f"http://{NODE_IP}:30090" if RUNTIME == "k8s" else f"http://localhost:{INGEST_PORT}"
 D2_QUEUE = 100
 
 # A valid v1 event for load tests (oha sends the same body every time).
@@ -130,6 +156,7 @@ class Lab:
         self.samples = deque(maxlen=900)    # one per second: 15 minutes of history
         self.ingest = self.sim = self.d2 = self.oha = None
         self.ingest_launch_ns = 0
+        self.k8s = None                     # last snapshot of pods/controllers/events (k8s runtime)
         self.generic = {}                   # node id -> Popen, for pipeline.json "process" nodes
         self.generic_stats = {}             # node id -> last JSON from its stats_url
         self.kafka = {}                     # node id -> {partitions, groups, lag} for "kafka" nodes
@@ -146,6 +173,8 @@ class Lab:
         self._pipe_mtime = 0
         self.pipeline = {}
         threading.Thread(target=self._sampler, daemon=True).start()
+        if RUNTIME == "k8s":
+            threading.Thread(target=self._k8s_watcher, daemon=True).start()
 
     @staticmethod
     def _zero():
@@ -170,6 +199,10 @@ class Lab:
             m = PIPELINE.stat().st_mtime
             if m != self._pipe_mtime:
                 self.pipeline = json.loads(PIPELINE.read_text())
+                if RUNTIME == "k8s":    # a node's "k8s" block replaces its fields; {node} = a node IP
+                    for n in self.pipeline.get("nodes", []):
+                        if "k8s" in n:
+                            n.update(json.loads(json.dumps(n.pop("k8s")).replace("{node}", NODE_IP)))
                 self.pipeline["version"] = m
                 self._pipe_mtime = m
         except (OSError, json.JSONDecodeError) as e:
@@ -193,6 +226,8 @@ class Lab:
 
     # ---------- ingest ----------
     def start_ingest(self):
+        if RUNTIME == "k8s":
+            return self.k8s_scale("deployment/ingest", 1)
         if alive(self.ingest):
             return "ingest is already running"
         if port_busy(INGEST_PORT):
@@ -259,6 +294,10 @@ class Lab:
         self.log("lab", note)
 
     def stop_ingest(self, sig):
+        if RUNTIME == "k8s":
+            # Stop = desired replicas 0: the controller deletes the pod; the kubelet sends SIGTERM,
+            # waits terminationGracePeriodSeconds, then SIGKILL. kill -9 = a real crash (see cri_kill).
+            return self.k8s_scale("deployment/ingest", 0) if sig == signal.SIGTERM else self.cri_kill("app=ingest")
         if not alive(self.ingest):
             return "ingest is not running"
         if RUNTIME == "containers":
@@ -382,7 +421,8 @@ class Lab:
     def start_oha(self, conc, seconds):
         if alive(self.oha):
             return "a load test is already running"
-        if not port_busy(INGEST_PORT):
+        if (RUNTIME == "k8s" and self._scrape(f"{INGEST_URL}/stats") is None) or \
+                (RUNTIME != "k8s" and not port_busy(INGEST_PORT)):
             return "nothing is listening on the ingest port"
         cmd = ["oha", "-z", f"{seconds}s", "-c", str(conc), "-m", "POST",
                "-H", "Content-Type: application/json", "-d", OHA_BODY,
@@ -439,6 +479,8 @@ class Lab:
                              daemon=True).start()
             return None
         custom = spec.get("stop_cmd" if action == "term" else "kill_cmd")
+        if custom and custom[0] == "lab:crikill":
+            return self.cri_kill(custom[1])
         if custom:
             # e.g. Docker: the container is a child of the Docker daemon, not of `docker run`,
             # so signalling the client process would not reliably stop (and never kills) the container.
@@ -452,6 +494,102 @@ class Lab:
         p.send_signal(signal.SIGTERM if action == "term" else signal.SIGKILL)
         return None
 
+    # ---------- Kubernetes (k8s runtime) ----------
+    def k8s_scale(self, workload, replicas):
+        if workload not in K8S_WORKLOADS or not 0 <= replicas <= 5:
+            return f"not allowed: scale {workload} {replicas}"
+        cmd = ["scale", workload, f"--replicas={replicas}"]
+        self.log("lab", "$ kubectl -n tier0 " + " ".join(cmd))
+        r = kubectl(*cmd)
+        return (r.stderr or r.stdout).strip() if r.returncode else None
+
+    def k8s_delete_pod(self, pod):
+        if not re.fullmatch(r"(ingest|trigger|redpanda)-[\w-]+", pod):
+            return f"not allowed: delete pod {pod}"
+        self.log("lab", f"$ kubectl -n tier0 delete pod {pod} --wait=false")
+        r = kubectl("delete", "pod", pod, "--wait=false")
+        return (r.stderr or r.stdout).strip() if r.returncode else None
+
+    def cri_kill(self, selector):
+        """A real kill -9. `kubectl delete pod --force --grace-period=0` is NOT one: the kubelet
+        still sends SIGTERM first. So go under Kubernetes, to the container runtime on the node:
+        k3d nodes are Docker containers, so `docker exec <node> crictl stop -t 0 <id>` = SIGKILL.
+        The pod stays; the kubelet restarts the container in it (RESTARTS +1, exit code 137)."""
+        r = kubectl("get", "pods", "-l", selector, "-o", "json")
+        pods = [p for p in json.loads(r.stdout or "{}").get("items", [])
+                if p.get("status", {}).get("containerStatuses") and not p["metadata"].get("deletionTimestamp")]
+        if not pods:
+            return f"no running pod with {selector}"
+        p = pods[0]
+        node = p["spec"]["nodeName"]
+        cid = p["status"]["containerStatuses"][0].get("containerID", "").split("://")[-1]
+        if not cid:
+            return f"{p['metadata']['name']}: no container to kill yet"
+        self.log("lab", f"$ docker exec {node} crictl stop -t 0 {cid[:12]}   (SIGKILL {p['metadata']['name']})")
+        r = subprocess.run(["docker", "exec", node, "crictl", "stop", "-t", "0", cid], capture_output=True, text=True)
+        return (r.stderr or r.stdout).strip() if r.returncode else None
+
+    def _k8s_watcher(self):
+        """Every 2 s: pods (where, state, restarts), controllers (desired vs ready), recent events."""
+        nodes, nodes_at = [], 0
+        while True:
+            try:
+                if time.time() - nodes_at > 15:
+                    r = subprocess.run(["kubectl", "--context", KUBE_CONTEXT, "get", "nodes", "-o", "json"],
+                                       capture_output=True, text=True, timeout=6)
+                    nodes = [{"name": n["metadata"]["name"],
+                              "role": "control-plane" if "node-role.kubernetes.io/control-plane" in n["metadata"].get("labels", {}) else "worker",
+                              "ready": any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])}
+                             for n in json.loads(r.stdout)["items"]]
+                    nodes_at = time.time()
+                pods = json.loads(kubectl("get", "pods", "-o", "json").stdout)["items"]
+                ctrls = json.loads(kubectl("get", "deployments,statefulsets", "-o", "json").stdout)["items"]
+                evs = json.loads(kubectl("get", "events", "-o", "json").stdout)["items"]
+                now = time.time()
+                snap = {"nodes": nodes, "pods": [], "controllers": [], "events": [], "ready": {}}
+                for p in pods:
+                    st, md = p.get("status", {}), p["metadata"]
+                    cs = st.get("containerStatuses") or []
+                    ics = st.get("initContainerStatuses") or []
+                    state = st.get("phase", "?")
+                    for c in ics:
+                        w = c.get("state", {}).get("waiting") or c.get("state", {}).get("running")
+                        if not c.get("ready") and w is not None:
+                            state = "Init: " + (c["state"]["waiting"]["reason"] if c["state"].get("waiting") else c["name"])
+                    for c in cs:
+                        if c.get("state", {}).get("waiting"):
+                            state = c["state"]["waiting"]["reason"]
+                    if md.get("deletionTimestamp"):
+                        state = "Terminating"
+                    ready = bool(cs) and all(c.get("ready") for c in cs)
+                    app = md.get("labels", {}).get("app", "")
+                    if ready and not md.get("deletionTimestamp"):
+                        snap["ready"][app] = snap["ready"].get(app, 0) + 1
+                    last = (cs[0].get("lastState", {}).get("terminated") or {}) if cs else {}
+                    snap["pods"].append({
+                        "name": md["name"], "app": app, "node": p["spec"].get("nodeName"), "state": state,
+                        "ready": ready, "restarts": sum(c.get("restartCount", 0) for c in cs),
+                        "last_exit": f"{last.get('exitCode')} {last.get('reason', '')}".strip() if last else "",
+                        "pvc": [v["persistentVolumeClaim"]["claimName"] for v in p["spec"].get("volumes", []) if "persistentVolumeClaim" in v],
+                        "owner": (md.get("ownerReferences") or [{}])[0].get("kind", ""), "ip": st.get("podIP", "")})
+                for c in ctrls:
+                    snap["controllers"].append({"kind": c["kind"], "name": c["metadata"]["name"],
+                                                "want": c["spec"].get("replicas", 0),
+                                                "ready": c.get("status", {}).get("readyReplicas", 0) or 0})
+                def ts(e):
+                    return e.get("lastTimestamp") or e.get("eventTime") or e["metadata"].get("creationTimestamp") or ""
+                for e in sorted(evs, key=ts)[-16:][::-1]:
+                    o = e.get("involvedObject", {})
+                    snap["events"].append({"t": ts(e)[11:19], "type": e.get("type", ""), "reason": e.get("reason", ""),
+                                           "obj": f"{o.get('kind', '').lower()}/{o.get('name', '')}",
+                                           "msg": (e.get("message") or "")[:160], "count": e.get("count") or 1})
+                with self.lock:
+                    self.k8s = snap
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as ex:
+                with self.lock:
+                    self.k8s = {"error": f"kubectl: {ex}"}
+            time.sleep(2)
+
     # ---------- sampling ----------
     def _scrape(self, url):
         try:
@@ -463,7 +601,7 @@ class Lab:
     def _sampler(self):
         while True:
             time.sleep(1.0)
-            ingest_stats = self._scrape(f"{INGEST_URL}/stats") if alive(self.ingest) else None
+            ingest_stats = self._scrape(f"{INGEST_URL}/stats") if (alive(self.ingest) or RUNTIME == "k8s") else None
             gen, kafka = {}, {}
             for n in self.load_pipeline().get("nodes", []):
                 if n.get("kafka"):
@@ -481,13 +619,36 @@ class Lab:
             with self.lock:
                 # only accept a scrape from the ingest process that is running now (not a stale
                 # answer from one that died while we were scraping it)
-                if ingest_stats and alive(self.ingest) and self._ours(ingest_stats):
+                note = None
+                if RUNTIME == "k8s":
+                    # No child process to watch: the pod can be replaced or its container restarted
+                    # behind our back. A new started_ns = a new ingest process; fold the old count in.
+                    multi = (self.k8s or {}).get("ready", {}).get("ingest", 0) > 1
+                    prev = self.ingest_live
+                    if ingest_stats and not multi:
+                        if prev and prev.get("started_ns") != ingest_stats.get("started_ns"):
+                            self.ingest_closed += prev["accepted"]
+                            if self.run:
+                                self.run["exact"] = False
+                            note = (f"ingest restarted (new process, pid {ingest_stats.get('pid')}): added the old "
+                                    f"one's last scraped count {prev['accepted']}; anything after that scrape is unknown")
+                        self.ingest_live = ingest_stats
+                elif ingest_stats and alive(self.ingest) and self._ours(ingest_stats):
                     self.ingest_live = ingest_stats
                 self.generic_stats = gen
                 self.kafka = kafka
-                self.external = (None if alive(self.ingest) or not port_busy(INGEST_PORT)
-                                 else f"port {INGEST_PORT} is in use by a process the lab didn't start")
+                if RUNTIME == "k8s":
+                    n_ing = (self.k8s or {}).get("ready", {}).get("ingest", 0)
+                    self.external = (f"{n_ing} ingest pods behind one Service: each /stats answer comes from a random "
+                                     f"pod, so the lab can't add them up (per-pod counters: step 12, Prometheus)"
+                                     if n_ing > 1 else None)
+                else:
+                    self.external = (None if alive(self.ingest) or not port_busy(INGEST_PORT)
+                                     else f"port {INGEST_PORT} is in use by a process the lab didn't start")
                 c, p = self.cur, self.prev
+                if note:
+                    self.logs.append((self.log_seq + 1, round(time.time() - self.t0, 1), "lab", note))
+                    self.log_seq += 1
                 self.samples.append({
                     "t": round(time.time() - self.t0, 1),
                     "sim_sent": p["sent"] + c["sent"],
@@ -514,9 +675,10 @@ class Lab:
                 k = self.kafka_count()
                 run["kafka_received"] = (k - run["kafka_base"]) if k is not None and run["kafka_base"] is not None else None
             return {
-                "procs": {"ingest": alive(self.ingest), "sim": alive(self.sim), "d2": alive(self.d2),
+                "procs": {"ingest": alive(self.ingest) or (RUNTIME == "k8s" and bool((self.k8s or {}).get("ready", {}).get("ingest"))),
+                          "sim": alive(self.sim), "d2": alive(self.d2),
                           "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},
-                "sender": self.sender, "d2_queue": D2_QUEUE, "runtime": RUNTIME,
+                "sender": self.sender, "d2_queue": D2_QUEUE, "runtime": RUNTIME, "k8s": self.k8s,
                 "ingest": self.ingest_live, "external": self.external, "sim": dict(self.cur),
                 "generic": self.generic_stats, "kafka": self.kafka,
                 "run": run, "runs": list(self.runs), "oha_runs": list(self.oha_runs),
@@ -577,6 +739,8 @@ class Handler(BaseHTTPRequestHandler):
                                                     max(1, int(args.get("workers", 8)))),
             "/api/sim/stop": lambda: LAB.stop_sim(),
             "/api/oha": lambda: LAB.start_oha(int(args.get("conc", 1)), int(args.get("seconds", 5))),
+            "/api/k8s/scale": lambda: LAB.k8s_scale(str(args.get("workload", "")), int(args.get("replicas", -1))),
+            "/api/k8s/delete": lambda: LAB.k8s_delete_pod(str(args.get("pod", ""))),
         }
         m = re.fullmatch(r"/api/proc/([\w-]+)/(start|term|kill)", self.path)
         if m:

@@ -1,0 +1,63 @@
+# ingest: stateless, so a Deployment. The Deployment owns a ReplicaSet, which owns the pods; the
+# ReplicaSet controller's whole job is "make the number of pods equal replicas". Delete a pod and
+# it creates another within milliseconds. That loop (observe -> diff -> act) is Kubernetes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest
+  labels: {app: ingest}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ingest}
+  template:
+    metadata:
+      labels: {app: ingest}
+    spec:
+      terminationGracePeriodSeconds: 15   # SIGTERM, then SIGKILL after 15 s (ingest drains in <= 10 s)
+      initContainers:
+        # Runs to completion before ingest starts: k8s has no depends_on, so we wait for Redpanda
+        # and make sure the topic exists with 3 partitions (else the first produce auto-creates 1).
+        - name: create-topic
+          image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+          command: ["sh", "-c"]
+          args:
+            - until rpk topic create raw-events -p 3 -X brokers=redpanda:9092 ||
+                    rpk topic describe raw-events -X brokers=redpanda:9092 >/dev/null;
+              do echo "waiting for redpanda"; sleep 2; done
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+      containers:
+        - name: ingest
+          image: tier0-ingest
+          # "redpanda:9092" is only the *seed*: the headless Service resolves to the pod IP, the
+          # client asks it for metadata, and from then on uses the advertised redpanda-0.redpanda... name.
+          args: ["-addr", ":8090", "-brokers", "redpanda:9092", "-topic", "raw-events"]
+          ports:
+            - {name: http, containerPort: 8090}
+          readinessProbe:
+            httpGet: {path: /stats, port: http}
+            periodSeconds: 2
+          # No livenessProbe on purpose: a liveness check that depends on Redpanda would restart
+          # every ingest pod whenever Redpanda hiccups, turning one failure into many.
+          resources:
+            requests: {cpu: 250m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+---
+# ClusterIP + nodePort: inside the cluster, "ingest:8090" is a virtual IP that kube-proxy
+# load-balances over the ready pods. From your laptop: any node's IP, port 30090.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingest
+  labels: {app: ingest}
+spec:
+  type: NodePort
+  selector: {app: ingest}
+  ports:
+    - {name: http, port: 8090, targetPort: http, nodePort: 30090}

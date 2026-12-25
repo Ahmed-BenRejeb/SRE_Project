@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tier0
+resources:
+  - ingest.yaml
+  - trigger.yaml
+# Manifests say "image: tier0-ingest"; kustomize rewrites it to the registry + an immutable tag.
+# `just push` builds the images, pushes them and updates the tags below. Committing that change
+# IS the deploy: ArgoCD sees the new tag in git and rolls the pods.
+images:
+  - name: tier0-ingest
+    newName: ctlptl-registry:5000/tier0-ingest
+    newTag: ef2d6de
+  - name: tier0-trigger
+    newName: ctlptl-registry:5000/tier0-trigger
+    newTag: ef2d6de

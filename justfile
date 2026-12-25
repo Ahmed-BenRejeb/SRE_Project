@@ -52,3 +52,23 @@ lab-containers:
 # Build the three images (ingest, trigger, detector-sim)
 images:
     docker compose --profile tools build
+
+# Build ingest + trigger images, push them to the local registry with an immutable tag (the git
+# commit, plus -dirty if the code has uncommitted changes), and write that tag into
+# deploy/tier0/kustomization.yaml. Commit + push that file and ArgoCD rolls the pods (step 11).
+push:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=$(git rev-parse --short HEAD)
+    git diff --quiet HEAD -- ingest trigger || tag="$tag-dirty"
+    docker compose build ingest trigger
+    for svc in ingest trigger; do
+        docker tag tier0-$svc 127.0.0.1:5005/tier0-$svc:$tag
+        docker push -q 127.0.0.1:5005/tier0-$svc:$tag
+    done
+    sed -i "s/newTag: .*/newTag: $tag/" deploy/tier0/kustomization.yaml
+    echo "pushed tag $tag; now: git commit deploy/tier0/kustomization.yaml && git push"
+
+# Lab against the k3d cluster: ingest/trigger/Redpanda are pods; Start/Stop scale them, kill -9 deletes the pod
+lab-k8s:
+    LAB_RUNTIME=k8s python3 tools/lab/lab.py

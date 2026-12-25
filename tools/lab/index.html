@@ -128,6 +128,23 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 .zoom-wrap.zoomed { cursor: grab; }
 .zoom-wrap.dragging { cursor: grabbing; user-select: none; }
 .zoom-inner { width: 100%; }
+/* Inside Kubernetes (k8s runtime) */
+.k8s-ctrls { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
+.k8s-ctrl { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--surface-2); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.k8s-ctrl b { font-family: var(--mono); font-size: 12px; }
+.k8s-ctrl .rep { font-weight: 800; font-variant-numeric: tabular-nums; }
+.k8s-ctrl button { padding: 2px 9px; font-weight: 800; }
+.k8s-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.k8s-node { border: 1.5px dashed var(--edge); border-radius: 12px; padding: 10px; min-height: 120px; }
+.k8s-node h3 { margin: 0 0 8px; font-size: 12px; font-family: var(--mono); color: var(--text-2); font-weight: 600; }
+.k8s-node h3 span { font-family: Inter, sans-serif; font-weight: 500; }
+.pod { border: 1px solid var(--border); border-left: 5px solid var(--pc, var(--text-3)); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; background: var(--surface); font-size: 12px; cursor: pointer; }
+.pod:hover { box-shadow: var(--shadow); }
+.pod .pn { font-family: var(--mono); font-weight: 600; font-size: 12px; }
+.pod .ps { color: var(--text-2); }
+.pod.gone { opacity: .5; }
+#k8s-ev td { font-size: 12px; text-align: left; vertical-align: top; padding: 3px 6px; }
+#k8s-ev td.m { font-family: var(--mono); font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .slide-nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .slide-dots button { width: 10px; height: 10px; padding: 0; border-radius: 50%; margin: 0 3px; background: var(--border); border: none; }
@@ -173,6 +190,19 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
     <div class="card-head"><h2 style="margin:0">Inside Redpanda: topic <span id="tp-name">raw-events</span></h2><span class="hint" id="tp-sum" style="margin:0"></span><div class="zoombar" data-zoom="zw-topic"></div></div>
     <div class="zoom-wrap" id="zw-topic"><div class="zoom-inner"><svg id="topic" viewBox="0 0 1200 90" style="width:100%;height:auto;display:block" role="img" aria-label="Partitions of the topic as logs, with consumer group positions"></svg></div></div>
     <p class="hint">Live from Redpanda's metrics. Each row is one <b>partition</b>, an append-only log; each cell is one message, numbered by its <b>offset</b>. <b>HW</b> (high watermark) = the next offset to be written. ▲ = where a consumer group reads next (its committed offset). <b>Lag</b> = HW − committed.</p>
+  </section>
+
+  <!-- ===== Inside Kubernetes (steps 10-11, LAB_RUNTIME=k8s) ===== -->
+  <section class="card" id="k8s-card" style="display:none">
+    <div class="card-head"><h2 style="margin:0">Inside Kubernetes: namespace tier0</h2><span class="hint" id="k8s-sum" style="margin:0"></span></div>
+    <div class="k8s-ctrls" id="k8s-ctrls"></div>
+    <div class="k8s-nodes" id="k8s-nodes"></div>
+    <h2 style="margin:16px 0 4px">Control-plane events <span class="hint" style="margin:0">(kubectl get events, newest first)</span></h2>
+    <div class="scroll" style="max-height:260px;overflow:auto"><table><tbody id="k8s-ev"></tbody></table></div>
+    <p class="hint"><b>Desired vs ready</b> is the whole idea of Kubernetes: you declare "1 ingest", controllers keep making it true.
+      <b>Click a pod</b> to delete it (its controller replaces it: a Deployment with a new name, a StatefulSet with the same name, on the node that holds its disk).
+      <b>kill -9</b> buttons kill the container under Kubernetes (crictl): the pod stays and the kubelet restarts it in place (↻ +1, exit 137).
+      💾 = the pod has its own PersistentVolumeClaim. Each dashed box is a node (a k3d container on your laptop).</p>
   </section>
 
   <!-- ===== live spectrum from the trigger (step 8) ===== -->
@@ -298,6 +328,10 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>kill -9 the trigger mid-run.</b> Then Start it. How long until it consumes again (watch its log for "assigned"), and why ~45 s? Does compare.py still match? It re-read the messages since its last checkpoint: why weren't they counted twice?</li>
         <li><b>Containers (step 9, <code>just lab-containers</code>).</b> Kill -9 the trigger, then in a terminal <code>docker compose rm -f trigger</code>: the container is gone. Start it again: it says "restored checkpoint". Where did the state live?</li>
         <li><b>kill -9 the ingest container mid-run</b> (d2 × 16). Compare "sender got 202" with "in Kafka": Kafka has a few <i>more</i>. Which events are those, and why is "more" safe but "fewer" would be a bug?</li>
+        <li><b>Kubernetes (steps 10-11, <code>just lab-k8s</code>).</b> Click the ingest pod to delete it: how fast is the new one ready, and why does it have a new name? Delete trigger-0: same name, same node. Why that node?</li>
+        <li><b>Crash vs delete.</b> ☠ kill -9 the trigger, then delete its pod instead. Which one waits ~45 s before consuming again, and why (SIGKILL vs SIGTERM → LeaveGroup)? Kill ingest 3 times in a row: watch the restart delay grow (CrashLoopBackOff).</li>
+        <li><b>Two triggers.</b> statefulset/trigger +1 → trigger-1 gets its own disk and some partitions. Run 100k events: compare both pods' <code>/stats</code>. Why is neither histogram right?</li>
+        <li><b>GitOps fights back.</b> <code>kubectl -n tier0 set image deploy/ingest ingest=busybox</code>, then watch ArgoCD put it back (selfHeal). Why doesn't it undo the lab's replica changes?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -461,6 +495,44 @@ async function pollSpectrum() {
   } catch { setText('spec-sum', 'trigger not running'); }
 }
 setInterval(pollSpectrum, 3000);
+
+/* ---------------- Inside Kubernetes ---------------- */
+const esc = x => String(x).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+function podColor(p) {
+  if (p.state === 'Terminating') return '--text-3';
+  if (p.ready) return '--good';
+  if (/CrashLoop|Error|OOM|ImagePull|ErrImage/.test(p.state)) return '--crit';
+  return '--warn';                                    // Pending, Init, ContainerCreating, Running-not-ready
+}
+function renderK8s(s) {
+  const k = s.k8s;
+  $('k8s-card').style.display = s.runtime === 'k8s' ? '' : 'none';
+  if (s.runtime !== 'k8s') return;
+  if (!k || k.error) { setText('k8s-sum', k ? k.error : 'waiting for kubectl…'); return; }
+  const kindOf = {Deployment: 'deployment', StatefulSet: 'statefulset'};
+  $('k8s-ctrls').innerHTML = k.controllers.map(c => {
+    const w = `${kindOf[c.kind]}/${c.name}`, ok = c.ready === c.want;
+    return `<div class="k8s-ctrl"><b>${esc(w)}</b> want <span class="rep">${c.want}</span> · ready <span class="rep" style="color:var(${ok ? '--good' : '--warn'})">${c.ready}</span>
+      <button data-w="${esc(w)}" data-r="${c.want - 1}" ${c.want < 1 ? 'disabled' : ''}>−</button><button data-w="${esc(w)}" data-r="${c.want + 1}" ${c.want > 4 ? 'disabled' : ''}>+</button></div>`;
+  }).join('');
+  $('k8s-nodes').innerHTML = k.nodes.map(n => {
+    const pods = k.pods.filter(p => p.node === n.name);
+    return `<div class="k8s-node"><h3>${esc(n.name)} <span>· ${n.role}${n.ready ? '' : ' · <b style="color:var(--crit)">NotReady</b>'}</span></h3>` +
+      (pods.map(p => `<div class="pod ${p.state === 'Terminating' ? 'gone' : ''}" style="--pc:var(${podColor(p)})" data-pod="${esc(p.name)}" title="${esc(p.owner)} · ${esc(p.ip)}${p.last_exit ? ' · last exit ' + esc(p.last_exit) : ''} · click to delete">
+          <div class="pn">${esc(p.name)} ${p.pvc.length ? '💾' : ''}</div>
+          <div class="ps">${esc(p.state)}${p.ready ? ' · ready' : ''}${p.restarts ? ` · ↻ ${p.restarts}` : ''}${p.last_exit ? ` · last exit ${esc(p.last_exit)}` : ''}</div></div>`).join('') || '<div class="hint">no pods</div>') + '</div>';
+  }).join('') + (k.pods.some(p => !p.node) ? `<div class="k8s-node"><h3>not scheduled yet</h3>${k.pods.filter(p => !p.node).map(p =>
+      `<div class="pod" style="--pc:var(--warn)"><div class="pn">${esc(p.name)}</div><div class="ps">${esc(p.state)}</div></div>`).join('')}</div>` : '');
+  $('k8s-ev').innerHTML = k.events.map(e => `<tr><td>${esc(e.t)}</td><td style="color:var(${e.type === 'Warning' ? '--crit' : '--text-2'});font-weight:700">${esc(e.reason)}${e.count > 1 ? ' ×' + e.count : ''}</td><td><code>${esc(e.obj)}</code></td><td class="m">${esc(e.msg)}</td></tr>`).join('');
+  const tot = k.pods.length, rdy = k.pods.filter(p => p.ready).length;
+  setText('k8s-sum', `${rdy}/${tot} pods ready on ${k.nodes.length} nodes`);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('#k8s-ctrls button');
+  if (b) return post('/api/k8s/scale', {workload: b.dataset.w, replicas: +b.dataset.r});
+  const p = e.target.closest('#k8s-nodes .pod[data-pod]');
+  if (p && confirm(`Delete pod ${p.dataset.pod}? Its controller will create a replacement.`)) post('/api/k8s/delete', {pod: p.dataset.pod});
+});
 
 /* ---------------- flow diagram, built from pipeline.json ---------------- */
 const G = {x0: 12, colW: 232, w: 152, rows: [{top: 56, h: 104}, {top: 206, h: 66}]};
@@ -707,7 +779,7 @@ async function tick() {
   let s;
   try { s = await (await fetch(`/api/state?since=${logSeq}&pv=${pipeVersion}`)).json(); } catch { return; }
   lastState = s;
-  setText('runtime', s.runtime === 'containers' ? '· runtime: containers (docker compose)' : '· runtime: local processes');
+  setText('runtime', {containers: '· runtime: containers (docker compose)', k8s: '· runtime: Kubernetes (k3d, namespace tier0)'}[s.runtime] || '· runtime: local processes');
   if (s.pipeline) {
     pipe = s.pipeline; pipeVersion = String(s.pipeline.version);
     if (pipe.error) flash('pipeline.json: ' + pipe.error);
@@ -725,6 +797,7 @@ async function tick() {
   const r = rates(s.samples);
   updateFlow(s, r);
   renderTopic(s);
+  renderK8s(s);
 
   const run = s.run || s.runs[0], sm = s.sim;
   setText('t-sent', fmt(sm.sent));
