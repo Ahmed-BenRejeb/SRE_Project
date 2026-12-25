@@ -1,0 +1,58 @@
+# One Redpanda broker as a StatefulSet. Why not a Deployment:
+#  - stable identity: the pod is always redpanda-0, with a stable DNS name it can advertise;
+#  - its own disk: volumeClaimTemplates gives redpanda-0 the PVC data-redpanda-0, which follows
+#    it across restarts (a Deployment's pods are interchangeable and would share or lose it);
+#  - at most one: a new redpanda-0 is never started while the old one may still be running.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redpanda
+  labels: {app: redpanda}
+spec:
+  serviceName: redpanda            # the headless Service that gives pods their DNS names
+  replicas: 1
+  selector:
+    matchLabels: {app: redpanda}
+  template:
+    metadata:
+      labels: {app: redpanda}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: redpanda
+          image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}   # downward API: "redpanda-0"
+          args:
+            - redpanda
+            - start
+            - --mode=dev-container
+            - --smp=1
+            - --memory=1G
+            - --kafka-addr=internal://0.0.0.0:9092
+            # What clients are told to connect to: this pod's stable DNS name. $(POD_NAME) is
+            # expanded by the kubelet from the env var above.
+            - --advertise-kafka-addr=internal://$(POD_NAME).redpanda.tier0.svc.cluster.local:9092
+            - --rpc-addr=0.0.0.0:33145
+            - --advertise-rpc-addr=$(POD_NAME).redpanda.tier0.svc.cluster.local:33145
+          ports:
+            - {name: kafka, containerPort: 9092}
+            - {name: admin, containerPort: 9644}
+            - {name: rpc, containerPort: 33145}
+          # Ready = may receive traffic (endpoints). Redpanda's own "I can serve" check.
+          readinessProbe:
+            httpGet: {path: /v1/status/ready, port: admin}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}   # what the scheduler reserves on a node
+            limits: {memory: 1536Mi}             # above this the kernel OOM-kills the container
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/redpanda/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 5Gi}   # local-path doesn't enforce size: it's a directory on the node

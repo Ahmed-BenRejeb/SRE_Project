@@ -1,0 +1,33 @@
+# Step 10. A child Application of root-app (app of apps): root-app syncs deploy/apps/, which
+# contains this file; ArgoCD then syncs deploy/redpanda/ into namespace tier0.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: redpanda
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Ahmed-BenRejeb/SRE_Project
+    targetRevision: main
+    path: deploy/redpanda
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tier0
+  syncPolicy:
+    automated:
+      prune: true      # a resource deleted from git is deleted from the cluster
+      selfHeal: true   # a change made by hand (kubectl edit) is reverted to what git says
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+  # The replica count is NOT owned by git: the lab's Start/Stop/+/- (and later an autoscaler, T01)
+  # change it. Everything else stays enforced: edit an image or an arg by hand and selfHeal puts
+  # back what git says.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers: [/spec/replicas]
+    - group: apps
+      kind: StatefulSet
+      jsonPointers: [/spec/replicas]
