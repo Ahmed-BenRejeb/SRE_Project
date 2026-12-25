@@ -143,7 +143,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
   <header>
     <div>
       <h1>Tier-0 lab</h1>
-      <div class="tagline">A miniature CERN data pipeline. Start things, break things, watch the numbers.</div>
+      <div class="tagline">A miniature CERN data pipeline. Start things, break things, watch the numbers. <span id="runtime" class="hint" style="margin:0"></span></div>
     </div>
     <div class="pills" id="pills">
       <button id="theme" onclick="toggleTheme()">☾ Dark</button>
@@ -296,6 +296,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>Live spectrum (step 8).</b> Start Redpanda, ingest, trigger. Sender d2 × 16, rate 0, limit 2,000,000: watch J/ψ appear first, then Υ, then the Z. Stop the trigger and run <code>uv run compare.py</code>: 0 bins should differ.</li>
         <li><b>Replay = duplicates.</b> Run the same start/limit again. Kafka's count doubles; the trigger's <i>duplicates</i> climbs and the histogram doesn't move. Why is that only possible because <code>event_id</code> is deterministic?</li>
         <li><b>kill -9 the trigger mid-run.</b> Then Start it. How long until it consumes again (watch its log for "assigned"), and why ~45 s? Does compare.py still match? It re-read the messages since its last checkpoint: why weren't they counted twice?</li>
+        <li><b>Containers (step 9, <code>just lab-containers</code>).</b> Kill -9 the trigger, then in a terminal <code>docker compose rm -f trigger</code>: the container is gone. Start it again: it says "restored checkpoint". Where did the state live?</li>
+        <li><b>kill -9 the ingest container mid-run</b> (d2 × 16). Compare "sender got 202" with "in Kafka": Kafka has a few <i>more</i>. Which events are those, and why is "more" safe but "fewer" would be a bug?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -705,6 +707,7 @@ async function tick() {
   let s;
   try { s = await (await fetch(`/api/state?since=${logSeq}&pv=${pipeVersion}`)).json(); } catch { return; }
   lastState = s;
+  setText('runtime', s.runtime === 'containers' ? '· runtime: containers (docker compose)' : '· runtime: local processes');
   if (s.pipeline) {
     pipe = s.pipeline; pipeVersion = String(s.pipeline.version);
     if (pipe.error) flash('pipeline.json: ' + pipe.error);

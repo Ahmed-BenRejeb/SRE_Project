@@ -249,6 +249,8 @@ def main():
         with lock:
             counts = state.counts.copy()
             c = dict(state.c)
+        if not counts.any():   # nothing to draw yet (a log axis can't show all-zero bins)
+            return
         save_plot(counts, f"LIVE from Kafka · {c['events']:,} events · {c['selected']:,} opposite-charge pairs", args.png)
         info["pngs"] += 1
 

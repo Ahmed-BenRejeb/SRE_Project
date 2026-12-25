@@ -1,0 +1,85 @@
+# Step 9: the pipeline in containers.   docker compose up -d   ·   docker compose logs -f trigger
+#
+#   host ── localhost:8090 ──► ingest ── redpanda:9092 ──► redpanda ◄── redpanda:9092 ── trigger ──► localhost:8092
+#                                         (compose network: service names resolve via Docker's DNS)
+#
+# Run the sim in a container too (it's in the "tools" profile, so `up` doesn't start it):
+#   docker compose run --rm sim --rate 2000 --limit 20000 --url http://ingest:8090/events
+#
+# The ${VAR:-default} knobs exist so a second copy can run beside the first (other ports, names,
+# volume). With no env set you get the normal ports, which the lab and your notes use.
+name: ${COMPOSE_PROJECT_NAME:-tier0}
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    container_name: ${REDPANDA_NAME:-redpanda}   # so `docker exec redpanda rpk ...` keeps working
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      # What Redpanda tells clients to connect to, per listener. Containers use the internal one
+      # ("redpanda" resolves on the compose network); the host uses the external one. Advertising
+      # localhost on the internal listener would send containers to *themselves*.
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:${KAFKA_PORT:-19092}
+    ports:
+      - "${KAFKA_PORT:-19092}:19092"
+      - "${ADMIN_PORT:-19644}:9644"     # admin API + /public_metrics (the lab's topic view)
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # One-shot job: create the topic with 3 partitions, then exit 0. ingest and trigger wait for it.
+  # Without it, the first produce would auto-create raw-events with 1 partition (dev mode).
+  topics:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    entrypoint: ["sh", "-c"]
+    command: ["rpk topic create ${TOPIC:-raw-events} -p 3 -X brokers=redpanda:9092 || rpk topic describe ${TOPIC:-raw-events} -X brokers=redpanda:9092 >/dev/null"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: "no"
+
+  ingest:
+    build: ./ingest
+    command: ["-addr", ":8090", "-brokers", "redpanda:9092", "-topic", "${TOPIC:-raw-events}"]
+    ports:
+      - "${INGEST_PORT:-8090}:8090"
+    depends_on:
+      topics:
+        condition: service_completed_successfully   # start order only: ingest must still survive Redpanda dying later
+    stop_grace_period: 15s              # > ingest's own 10 s shutdown, so SIGKILL never cuts it short
+
+  trigger:
+    build: ./trigger
+    command: ["--brokers", "redpanda:9092", "--topic", "${TOPIC:-raw-events}", "--addr", "0.0.0.0:8092",
+              "--checkpoint", "/app/trigger/state/checkpoint.npz", "--png", "/app/docs/img/dimuon_live.png"]
+    user: "${UID:-1000}:${GID:-1000}"   # write the bind-mounted files as you, not as root
+    ports:
+      - "${TRIGGER_PORT:-8092}:8092"
+    volumes:
+      # The checkpoint lives OUTSIDE the container: a new container (or the local trigger) resumes
+      # from the same file. Delete the container and the histogram survives. (k8s: a PVC.)
+      - ${TRIGGER_STATE:-./trigger/state}:/app/trigger/state
+      - ${TRIGGER_IMG:-./docs/img}:/app/docs/img
+    depends_on:
+      topics:
+        condition: service_completed_successfully
+    stop_grace_period: 15s
+
+  sim:
+    build: ./detector-sim
+    profiles: ["tools"]
+    volumes:
+      - ./data:/app/data:ro              # the 2.2 GB ROOT file, read-only, not baked into the image
+
+volumes:
+  redpanda-data:
+    name: ${REDPANDA_VOLUME:-tier0-redpanda}   # the same volume the lab's `docker run` used: same data

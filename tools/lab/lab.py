@@ -1,6 +1,7 @@
 """Tier-0 lab: start/stop/kill pipeline pieces from a browser and watch the numbers.
 
-    python3 tools/lab/lab.py            # then open http://localhost:8800
+    python3 tools/lab/lab.py                         # then open http://localhost:8800
+    LAB_RUNTIME=containers python3 tools/lab/lab.py  # step 9: ingest/sim/trigger via docker compose
 
 Standard library only. It runs the real binaries (ingest, detector-sim, d2, oha, and anything
 declared in pipeline.json) as child processes, scrapes JSON counters (GET /stats) and the sim's
@@ -24,7 +25,12 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-PIPELINE = HERE / "pipeline.json"
+PIPELINE = Path(os.environ["LAB_PIPELINE"]) if os.environ.get("LAB_PIPELINE") else HERE / "pipeline.json"
+# "local": ingest, sim and trigger run as processes on this machine (steps 3-8).
+# "containers": the same programs run from their images, via compose.yaml (step 9).
+RUNTIME = os.environ.get("LAB_RUNTIME", "local")
+COMPOSE = ["docker", "compose"]
+SIM_CONTAINER = os.environ.get("COMPOSE_PROJECT_NAME", "tier0") + "-sim-lab"   # name of the lab's sim run
 INGEST_DIR = ROOT / "ingest"
 INGEST_BIN = INGEST_DIR / "bin" / "ingest"
 D2_DIR = ROOT / "drills" / "d2"
@@ -123,6 +129,7 @@ class Lab:
         self.log_seq = 0
         self.samples = deque(maxlen=900)    # one per second: 15 minutes of history
         self.ingest = self.sim = self.d2 = self.oha = None
+        self.ingest_launch_ns = 0
         self.generic = {}                   # node id -> Popen, for pipeline.json "process" nodes
         self.generic_stats = {}             # node id -> last JSON from its stats_url
         self.kafka = {}                     # node id -> {partitions, groups, lag} for "kafka" nodes
@@ -191,22 +198,41 @@ class Lab:
         if port_busy(INGEST_PORT):
             return (f"port {INGEST_PORT} is used by another process (your own `go run`?). "
                     f"Stop it first: lab-managed ingest needs the port.")
-        err = go_build(INGEST_DIR, INGEST_BIN, self.log)
-        if err:
-            return err
         self.ingest_live = None
-        cmd = [str(INGEST_BIN), "-addr", f":{INGEST_PORT}"]
         k = next((n["kafka"] for n in self.load_pipeline().get("nodes", []) if n.get("kafka")), None)
-        if k:   # one source of truth: ingest produces to the topic the topic view shows
-            cmd += ["-topic", k["topic"], "-brokers", k.get("brokers", "localhost:19092")]
-        self.log("lab", "$ " + " ".join(cmd[1:]).join(["ingest ", ""]))
-        self.ingest = subprocess.Popen(cmd,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.ingest_launch_ns = time.time_ns()
+        if RUNTIME == "containers":
+            # `up --build` rebuilds the image if the code changed (the container twin of `go build`),
+            # then stays attached: it exits when the container exits, like a child process would.
+            cmd = COMPOSE + ["up", "--build", "--no-deps", "--no-log-prefix", "ingest"]
+            env = dict(os.environ, TOPIC=k["topic"] if k else "raw-events", INGEST_PORT=str(INGEST_PORT))
+            self.log("lab", "$ " + " ".join(cmd))
+            self.ingest = subprocess.Popen(cmd, cwd=ROOT, env=env,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            out = self.ingest.stdout
+        else:
+            err = go_build(INGEST_DIR, INGEST_BIN, self.log)
+            if err:
+                return err
+            cmd = [str(INGEST_BIN), "-addr", f":{INGEST_PORT}"]
+            if k:   # one source of truth: ingest produces to the topic the topic view shows
+                cmd += ["-topic", k["topic"], "-brokers", k.get("brokers", "localhost:19092")]
+            self.log("lab", "$ " + " ".join(cmd[1:]).join(["ingest ", ""]))
+            self.ingest = subprocess.Popen(cmd,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            out = self.ingest.stderr
         proc = self.ingest
-        threading.Thread(target=self._pump, args=(proc.stderr, "ingest", self._ingest_line),
+        threading.Thread(target=self._pump, args=(out, "ingest", self._ingest_line),
                          daemon=True).start()
         threading.Thread(target=self._watch_ingest, args=(proc,), daemon=True).start()
         return None
+
+    def _ours(self, st):
+        """Is this /stats answer from the ingest we started? Locally: same pid. In a container the
+        pid is always 1, so: started after we launched it (same kernel clock inside and outside)."""
+        if RUNTIME == "containers":
+            return st.get("started_ns", 0) >= self.ingest_launch_ns
+        return st.get("pid") == self.ingest.pid
 
     def _ingest_line(self, line):
         m = INGEST_FINAL.search(line)
@@ -235,6 +261,14 @@ class Lab:
     def stop_ingest(self, sig):
         if not alive(self.ingest):
             return "ingest is not running"
+        if RUNTIME == "containers":
+            # Signal the container, not the `compose up` client: docker stop = SIGTERM, then
+            # SIGKILL after stop_grace_period; docker kill -s SIGKILL = no warning at all.
+            cmd = COMPOSE + (["stop", "ingest"] if sig == signal.SIGTERM else ["kill", "-s", "SIGKILL", "ingest"])
+            self.log("lab", "$ " + " ".join(cmd))
+            threading.Thread(target=subprocess.run, args=(cmd,), kwargs={"cwd": ROOT, "capture_output": True},
+                             daemon=True).start()
+            return None
         self.log("lab", f"sending {sig.name} to ingest (pid {self.ingest.pid})")
         self.ingest.send_signal(sig)
         return None
@@ -243,17 +277,25 @@ class Lab:
     def start_sim(self, rate, start, limit, sender, workers):
         if alive(self.sim) or alive(self.d2):
             return "a sim run is already going"
-        if not SIM_PY.exists():
+        if RUNTIME == "local" and not SIM_PY.exists():
             return "detector-sim/.venv missing: run `uv sync` in detector-sim/"
         if sender == "d2":
             err = go_build(D2_DIR, D2_BIN, self.log)
             if err:
                 return err
-        cmd = [str(SIM_PY), "sim.py", "--rate", str(rate), "--start", str(start)]
+        if RUNTIME == "containers":
+            # -T: no TTY, so the sim's stdout is a pipe (d2 reads it). The sim reaches ingest by its
+            # service name on the compose network; d2 runs on the host and uses the published port.
+            cmd = COMPOSE + ["run", "--rm", "-T", "--build", "--no-deps", "--name", SIM_CONTAINER, "sim",
+                             "--rate", str(rate), "--start", str(start)]
+            url = "http://ingest:8090/events"
+        else:
+            cmd = [str(SIM_PY), "sim.py", "--rate", str(rate), "--start", str(start)]
+            url = f"{INGEST_URL}/events"
         if limit:
             cmd += ["--limit", str(limit)]
         if sender == "python":
-            cmd += ["--url", f"{INGEST_URL}/events"]
+            cmd += ["--url", url]
         with self.lock:
             for k in ("sent", "accepted", "rejected", "failed"):
                 self.prev[k] += self.cur[k]
@@ -265,7 +307,8 @@ class Lab:
                         "exact": True, "oha_during": False}
         if sender == "d2":
             self.log("lab", "$ " + " ".join(cmd[1:]) + f" | d2 -workers {workers}")
-            self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.sim = subprocess.Popen(cmd, cwd=ROOT if RUNTIME == "containers" else SIM_DIR,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.d2 = subprocess.Popen([str(D2_BIN), "-workers", str(workers), "-queue", str(D2_QUEUE),
                                         "-url", f"{INGEST_URL}/events"],
                                        stdin=self.sim.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -274,7 +317,8 @@ class Lab:
         else:
             self.log("lab", "$ " + " ".join(cmd[1:]))
             self.d2 = None
-            self.sim = subprocess.Popen(cmd, cwd=SIM_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self.sim = subprocess.Popen(cmd, cwd=ROOT if RUNTIME == "containers" else SIM_DIR,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         threading.Thread(target=self._pump, args=(self.sim.stderr, "sim", self._sim_line), daemon=True).start()
         threading.Thread(target=self._watch_sim, args=(self.sim, self.d2), daemon=True).start()
         return None
@@ -326,7 +370,9 @@ class Lab:
     def stop_sim(self):
         if not alive(self.sim) and not alive(self.d2):
             return "sim is not running"
-        if alive(self.sim):
+        if alive(self.sim) and RUNTIME == "containers":
+            subprocess.run(["docker", "kill", "--signal", "INT", SIM_CONTAINER], capture_output=True)
+        elif alive(self.sim):
             self.sim.send_signal(signal.SIGINT)   # sim prints its summary; d2 then sees EOF and drains
         elif alive(self.d2):
             self.d2.send_signal(signal.SIGINT)
@@ -373,15 +419,18 @@ class Lab:
         n = self.node(nid)
         if not n or "process" not in n:
             return f"{nid}: no 'process' in pipeline.json"
+        # In container mode a node may declare a "container" variant (compose commands) instead.
+        spec = n["container"] if RUNTIME == "containers" and "container" in n else n["process"]
         p = self.generic.get(nid)
         if action == "start":
             if alive(p):
                 return f"{nid} is already running"
-            spec = n["process"]
             cwd = ROOT / spec.get("cwd", ".")
             self.log("lab", f"$ {' '.join(spec['cmd'])}   (in {cwd.relative_to(ROOT)})")
             try:
-                p = subprocess.Popen(spec["cmd"], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                k = next((x["kafka"] for x in self.load_pipeline().get("nodes", []) if x.get("kafka")), None)
+                env = dict(os.environ, TOPIC=k["topic"] if k else "raw-events")   # compose.yaml reads ${TOPIC}
+                p = subprocess.Popen(spec["cmd"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             except OSError as e:
                 return f"{nid}: {e}"
             self.generic[nid] = p
@@ -389,7 +438,6 @@ class Lab:
             threading.Thread(target=lambda: self.log("lab", f"{nid} exited (code {p.wait()})"),
                              daemon=True).start()
             return None
-        spec = n["process"]
         custom = spec.get("stop_cmd" if action == "term" else "kill_cmd")
         if custom:
             # e.g. Docker: the container is a child of the Docker daemon, not of `docker run`,
@@ -433,7 +481,7 @@ class Lab:
             with self.lock:
                 # only accept a scrape from the ingest process that is running now (not a stale
                 # answer from one that died while we were scraping it)
-                if ingest_stats and alive(self.ingest) and ingest_stats.get("pid") == self.ingest.pid:
+                if ingest_stats and alive(self.ingest) and self._ours(ingest_stats):
                     self.ingest_live = ingest_stats
                 self.generic_stats = gen
                 self.kafka = kafka
@@ -468,7 +516,7 @@ class Lab:
             return {
                 "procs": {"ingest": alive(self.ingest), "sim": alive(self.sim), "d2": alive(self.d2),
                           "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},
-                "sender": self.sender, "d2_queue": D2_QUEUE,
+                "sender": self.sender, "d2_queue": D2_QUEUE, "runtime": RUNTIME,
                 "ingest": self.ingest_live, "external": self.external, "sim": dict(self.cur),
                 "generic": self.generic_stats, "kafka": self.kafka,
                 "run": run, "runs": list(self.runs), "oha_runs": list(self.oha_runs),

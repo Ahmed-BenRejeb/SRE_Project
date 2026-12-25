@@ -44,3 +44,11 @@ status:
 # Lab dashboard: start/stop/kill ingest, run the sim and oha, watch the numbers (http://localhost:8800)
 lab:
     python3 tools/lab/lab.py
+
+# Same lab, but ingest / sim / trigger run from their Docker images via compose.yaml (step 9)
+lab-containers:
+    LAB_RUNTIME=containers python3 tools/lab/lab.py
+
+# Build the three images (ingest, trigger, detector-sim)
+images:
+    docker compose --profile tools build

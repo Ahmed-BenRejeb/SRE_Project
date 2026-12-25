@@ -7,6 +7,7 @@
     "      process {cmd: [...], cwd: 'relative/to/repo'}: gets Start / Stop / kill -9 buttons,",
     "      stats_url: JSON counters scraped every second; primary: which counter is shown big,",
     "      process.stop_cmd / kill_cmd: commands used instead of SIGTERM / SIGKILL (needed for docker containers),",
+    "      container {cmd, stop_cmd, kill_cmd}: used instead of process when the lab runs with LAB_RUNTIME=containers (step 9),",
     "      kafka {prom_url, topic}: read partitions, consumer groups and lag from Redpanda's Prometheus metrics,",
     "      mode: only active for this sender (python|d2).",
     "      histogram_url: GET returning {lo, hi, counts} (log bins): shown as the live spectrum panel,",
@@ -56,40 +57,24 @@
       "process": {
         "cmd": [
           "docker",
-          "run",
-          "--rm",
-          "--name",
+          "compose",
+          "up",
+          "--no-log-prefix",
           "redpanda",
-          "-p",
-          "19092:19092",
-          "-p",
-          "19644:9644",
-          "-v",
-          "tier0-redpanda:/var/lib/redpanda/data",
-          "docker.redpanda.com/redpandadata/redpanda:v26.3.2",
-          "redpanda",
-          "start",
-          "--mode",
-          "dev-container",
-          "--smp",
-          "1",
-          "--memory",
-          "1G",
-          "--kafka-addr",
-          "internal://0.0.0.0:9092,external://0.0.0.0:19092",
-          "--advertise-kafka-addr",
-          "internal://localhost:9092,external://localhost:19092"
+          "topics"
         ],
         "stop_cmd": [
           "docker",
+          "compose",
           "stop",
           "redpanda"
         ],
         "kill_cmd": [
           "docker",
+          "compose",
           "kill",
-          "--signal",
-          "KILL",
+          "-s",
+          "SIGKILL",
           "redpanda"
         ]
       },
@@ -116,7 +101,32 @@
       },
       "stats_url": "http://localhost:8092/stats",
       "histogram_url": "http://localhost:8092/histogram",
-      "primary": "selected"
+      "primary": "selected",
+      "container": {
+        "cmd": [
+          "docker",
+          "compose",
+          "up",
+          "--build",
+          "--no-deps",
+          "--no-log-prefix",
+          "trigger"
+        ],
+        "stop_cmd": [
+          "docker",
+          "compose",
+          "stop",
+          "trigger"
+        ],
+        "kill_cmd": [
+          "docker",
+          "compose",
+          "kill",
+          "-s",
+          "SIGKILL",
+          "trigger"
+        ]
+      }
     },
     {
       "id": "oha",
