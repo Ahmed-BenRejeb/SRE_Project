@@ -33,3 +33,4 @@ gamemaster
 # trigger checkpoint (step 8) and its live PNG
 trigger/state/
 docs/img/*.tmp.png
+ingest/ingest

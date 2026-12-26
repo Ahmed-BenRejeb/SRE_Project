@@ -37,7 +37,7 @@ makes this feel impossible. Do them one at a time.
 - [x] **9. Dockerfiles** for sim, ingest and trigger. Run all three with containers.  ✓ ingest image 20.6 MB (distroless); state survives container deletion.
 - [x] **10. Redpanda on k3d** through ArgoCD (your first real app in `deploy/apps/`).  ✓ StatefulSet + headless Service; self-heal reverts drift in ~1 s.
 - [x] **11. The three services on k3d** through ArgoCD. The same plot appears.  ✓ laptop → cluster 9,971/s (d2 ×16); compare MATCH inside k8s.
-- [~] **12. Metrics:** kube-prometheus-stack, plus a `/metrics` endpoint in each service.  (stack, trigger and Redpanda metrics live; ingest /metrics deploys after the full replay)
+- [x] **12. Metrics:** kube-prometheus-stack, plus a `/metrics` endpoint in each service.  ✓ ingest, trigger, Redpanda scraped; Tier-0 Grafana dashboard; end-to-end latency p50 0.43 s during the replay.
       One dashboard showing events/s at each hop.
 
 _Ahmed: add your one-line "what surprised me" next to each ticked step when you review it._
