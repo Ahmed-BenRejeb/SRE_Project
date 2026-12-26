@@ -10,6 +10,7 @@ and d2's stderr once per second, and serves index.html plus a small JSON API.
 It is a teaching tool, not part of the pipeline.
 """
 
+import html
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -720,6 +722,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/state":
             self._json(LAB.state(int(q.get("since", 0)), q.get("pv", "")))
+        elif path == "/api/snippet":
+            self._json(*snippet(parse_qs(query)))
+        elif path == "/code":
+            code, page = code_page(parse_qs(query))
+            body = page.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._json({"error": "not found"}, 404)
 
@@ -752,6 +764,60 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             LAB.log("lab", err)
         self._json({"error": err}, 400 if err else 200)
+
+
+SNIPPET_FILES = {".py", ".go", ".yaml", ".yml", ".json", ".toml"}
+
+
+def snippet(q):
+    """Lines of a repo file for the hover-code popups: the first line containing `find`, then `n`
+    lines. Read from disk on every request, so the lab always shows the code as it is now.
+    Read-only, and only source files inside the repo."""
+    rel, find = q.get("file", [""])[0], q.get("find", [""])[0]
+    n = max(1, min(80, int(q.get("n", ["20"])[0])))
+    p = (ROOT / rel).resolve()
+    if ROOT not in p.parents or not p.is_file() or (p.suffix not in SNIPPET_FILES and p.name not in ("Dockerfile", "justfile")):
+        return {"error": f"not allowed: {rel}"}, 403
+    lines = p.read_text(errors="replace").splitlines()
+    i = next((k for k, line in enumerate(lines) if find in line), None)
+    if i is None:
+        return {"error": f"{rel}: no line contains {find!r} (the code changed?)"}, 404
+    return {"file": rel, "abs": str(p), "start": i + 1, "lines": lines[i:i + n]}, 200
+
+
+def source_file(rel):
+    """Resolve a repo-relative path for the full-file viewer; None if it isn't an allowed source file."""
+    p = (ROOT / rel).resolve()
+    ok = ROOT in p.parents and p.is_file() and (p.suffix in SNIPPET_FILES or p.name in ("Dockerfile", "justfile"))
+    return p if ok else None
+
+
+def code_page(q):
+    """GET /code?file=trigger/trigger.py&from=57&to=75 : the whole file, line-numbered, the snippet
+    range highlighted and scrolled into view. Same allow-list as /api/snippet."""
+    rel = q.get("file", [""])[0]
+    p = source_file(rel)
+    if p is None:
+        return 403, f"<p>not allowed: {html.escape(rel)}</p>"
+    a, b = int(q.get("from", ["0"])[0] or 0), int(q.get("to", ["0"])[0] or 0)
+    rows = []
+    for k, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+        cls = ' class="hl"' if a <= k <= b else ""
+        rows.append(f'<tr id="L{k}"{cls}><td class="n"><a href="#L{k}">{k}</a></td><td><pre>{html.escape(line) or " "}</pre></td></tr>')
+    return 200, f"""<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(rel)}</title><style>
+:root {{ --bg:#fff; --fg:#161a2e; --dim:#a0a6bf; --hl:#fff4d6; --bd:#e4e7f2; }}
+:root[data-theme=dark] {{ --bg:#0e1120; --fg:#e9ebf5; --dim:#5f6684; --hl:#3a3115; --bd:#272c44; }}
+body {{ margin:0; background:var(--bg); color:var(--fg); font:13px/1.5 "JetBrains Mono", ui-monospace, monospace; }}
+header {{ position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--bd); padding:10px 16px; font-family:Inter,sans-serif; }}
+header a {{ color:inherit; margin-left:14px; font-size:12px; }}
+table {{ border-collapse:collapse; width:100%; }} td {{ padding:0 10px; vertical-align:top; }}
+td.n {{ width:1%; text-align:right; user-select:none; }} td.n a {{ color:var(--dim); text-decoration:none; }}
+pre {{ margin:0; white-space:pre-wrap; }} tr.hl {{ background:var(--hl); }}
+</style><script>try{{document.documentElement.dataset.theme=localStorage.getItem('lab-theme')||'light'}}catch(e){{}}</script></head><body>
+<header><b>{html.escape(rel)}</b> <span style="color:var(--dim)">· lines {a}–{b} highlighted · read live from disk</span>
+<a href="vscode://file{html.escape(str(p))}:{a or 1}">open in VS Code</a></header>
+<table>{''.join(rows)}</table>
+<script>const r=document.getElementById(location.hash.slice(1)||'L{max(1, a - 6)}'); if(r) r.scrollIntoView();</script></body></html>"""
 
 
 def _raise_interrupt(signum, frame):

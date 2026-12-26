@@ -146,6 +146,24 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 #k8s-ev td { font-size: 12px; text-align: left; vertical-align: top; padding: 3px 6px; }
 #k8s-ev td.m { font-family: var(--mono); font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+/* hover-to-see-code */
+[data-code] { cursor: help; }
+.code-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 0; font-size: 12px; color: var(--text-2); }
+.code-chips button { font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-style: dashed; }
+.code-chips button.on { background: var(--text); color: var(--surface); border-style: solid; }
+#code-pop { position: fixed; z-index: 50; max-width: min(760px, 92vw); max-height: 70vh; overflow: auto; display: none;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px -8px rgba(0,0,0,.35); }
+.code-box .ch { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; flex-wrap: wrap; }
+.code-box .ch b { font-size: 13px; }
+.code-box .ch code { color: var(--text-2); }
+.code-box .ch a { font-size: 12px; color: var(--sim); font-weight: 600; }
+.code-box .ch .tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.code-box .ch .tabs button, .code-box .ch .x { font-size: 11px; padding: 2px 8px; }
+.code-box .ch .tabs button.on { background: var(--text); color: var(--surface); }
+.code-box pre { margin: 0; padding: 10px 0; font: 12px/1.5 var(--mono); overflow-x: auto; }
+.code-box pre span.ln { display: inline-block; width: 44px; padding-right: 10px; text-align: right; color: var(--text-3); user-select: none; }
+.code-box pre .cm { color: var(--text-3); font-style: italic; }
+#code-pin { margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; display: none; }
 .slide-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .slide-tabs button { padding: 4px 10px; font-size: 12px; }
 .slide-tabs button.on { background: var(--text); color: var(--surface); border-color: var(--text); }
@@ -351,6 +369,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
     <div class="row" id="sl-ctl" style="margin-bottom:8px"></div>
     <div class="zoom-wrap" id="zw-slides"><div class="zoom-inner"><canvas id="sl-canvas" style="width:100%;height:auto;display:block" aria-label="Animated Kafka concept slide"></canvas></div></div>
     <ul id="sl-text" style="font-size:14px;line-height:1.6;margin:12px 0 0;padding-left:20px"></ul>
+    <div class="code-chips" id="sl-code"></div>
+    <div class="code-box" id="code-pin"></div>
   </section>
 
   <!-- ===== under the hood: worker-pool model ===== -->
@@ -591,7 +611,7 @@ function renderFlow() {
   }
   for (const n of pipe.nodes) {
     const q = geo[n.id], c = colorOf(n);
-    const g = el('g', {id: 'g-' + n.id, class: n.future ? 'future' : ''}, nodeLayer);
+    const g = el('g', {id: 'g-' + n.id, class: n.future ? 'future' : '', ...(n.code ? {'data-code': n.code.join(',')} : {})}, nodeLayer);
     el('rect', {id: 'r-' + n.id, class: 'nodebox', x: q.x, y: q.y, width: q.w, height: q.h, rx: 14,
                 fill: `color-mix(in srgb, ${c} 13%, var(--surface))`, stroke: c}, g);
     const compact = q.h < 80;
@@ -1130,6 +1150,102 @@ function renderTopic(s) {
     });
   });
 }
+
+/* ===== Hover to see the code: real lines from the repo, fetched live from /api/snippet ===== */
+// key: [title, file, a line that starts the snippet (first match), how many lines]
+const CODE = {
+  'tr.parse':    ['trigger: is it a valid event? 2 muons, opposite charge?', 'trigger/trigger.py', 'def parse(raw: bytes):', 18],
+  'tr.apply':    ['trigger: one batch of messages → histogram', 'trigger/trigger.py', 'def apply_batch(', 33],
+  'tr.dedupe':   ['trigger: the "seen" list (dedupe by event_id)', 'trigger/trigger.py', 'if eid >= len(state.seen):', 9],
+  'tr.state':    ['trigger: the state that must survive a restart', 'trigger/trigger.py', 'class State:', 11],
+  'tr.save':     ['trigger: atomic save (tmp → fsync → rename → fsync dir)', 'trigger/trigger.py', 'def save(self, path: Path, topic: str)', 14],
+  'tr.load':     ['trigger: load the checkpoint on startup', 'trigger/trigger.py', 'def load(cls', 12],
+  'tr.consumer': ['trigger: Kafka consumer settings', 'trigger/trigger.py', 'consumer = Consumer({', 6],
+  'tr.guard':    ['trigger: refuse a checkpoint from another topic history', 'trigger/trigger.py', 'Fail loudly if the checkpoint', 10],
+  'tr.assign':   ['trigger: start each partition at the checkpoint offset', 'trigger/trigger.py', 'def on_assign(c, parts):', 6],
+  'tr.checkpoint':['trigger: checkpoint first, Kafka commit after', 'trigger/trigger.py', 'def checkpoint():', 16],
+  'tr.loop':     ['trigger: the main loop', 'trigger/trigger.py', 'while not stop.is_set():', 17],
+  'tr.stop':     ['trigger: polite stop (final checkpoint, leave the group)', 'trigger/trigger.py', 'log("stopping: final checkpoint")', 8],
+  'tr.signals':  ['trigger: SIGTERM / Ctrl-C handlers', 'trigger/trigger.py', 'stop = threading.Event()', 3],
+  'ph.pair':     ['physics: invariant mass of a muon pair', 'trigger/physics.py', 'def pair_mass(', 15],
+  'ph.select':   ['physics: offline selection (step 1)', 'trigger/physics.py', 'def select_dimuon(', 7],
+  'ph.bins':     ['physics: shared bins and muon mass', 'trigger/physics.py', 'BINS = np.logspace', 7],
+  'cmp.main':    ['compare.py: offline over the same event_ids, then diff', 'trigger/compare.py', 'ref_const = np.zeros_like(live)', 24],
+  'in.produce':  ['ingest: validate → produce (key) → wait for the ack → 202', 'ingest/main.go', 'if s.kafka != nil {', 34],
+  'in.kafka':    ['ingest: Kafka producer settings (acks=all)', 'ingest/main.go', 'func newKafka(', 14],
+  'in.validate': ['ingest: validation rules', 'ingest/event.go', 'func (e *Event) Validate', 30],
+  'in.shutdown': ['ingest: shutdown order (HTTP first, Kafka after)', 'ingest/main.go', 'srv.Shutdown(shutdownCtx)', 10],
+  'df.trigger':  ['trigger/Dockerfile: layers, exec-form ENTRYPOINT', 'trigger/Dockerfile', 'FROM python', 20],
+  'df.ingest':   ['ingest/Dockerfile: multi-stage, distroless', 'ingest/Dockerfile', 'FROM golang', 20],
+  'co.redpanda': ['compose.yaml: Redpanda and its two advertised addresses', 'compose.yaml', '  redpanda:', 24],
+  'co.topics':   ['compose.yaml: one-shot job that creates the topic', 'compose.yaml', '  topics:', 8],
+  'co.trigger':  ['compose.yaml: trigger, checkpoint on a volume', 'compose.yaml', '  trigger:', 17],
+  'k.rp.sts':    ['Redpanda StatefulSet: stable name, advertised DNS name', 'deploy/redpanda/statefulset.yaml', 'kind: StatefulSet', 52],
+  'k.rp.svc':    ['Redpanda headless Service', 'deploy/redpanda/services.yaml', 'kind: Service', 12],
+  'k.ing':       ['ingest Deployment', 'deploy/tier0/ingest.yaml', 'kind: Deployment', 46],
+  'k.ing.init':  ['ingest initContainer: wait for Redpanda, create the topic', 'deploy/tier0/ingest.yaml', 'initContainers:', 13],
+  'k.ing.svc':   ['ingest Service (NodePort 30090)', 'deploy/tier0/ingest.yaml', 'kind: Service', 12],
+  'k.trig':      ['trigger StatefulSet with its own disk', 'deploy/tier0/trigger.yaml', 'kind: StatefulSet', 51],
+  'k.argo':      ['ArgoCD app: selfHeal, prune, ignore replicas', 'deploy/apps/tier0.yaml', 'syncPolicy:', 7],
+  'k.kust':      ['kustomization: image tags = the deploy', 'deploy/tier0/kustomization.yaml', 'images:', 8],
+  'just.push':   ['just push: build, tag with the commit, push', 'justfile', 'push:', 12],
+  'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
+};
+// The code behind each slide, by deck and slide index.
+const SLIDE_CODE = {
+  kafka: [['tr.consumer'], ['in.produce'], ['in.kafka', 'in.produce'], ['tr.consumer', 'tr.assign'], ['k.rp.sts'], ['tr.guard'], ['in.produce', 'tr.checkpoint']],
+  s8: [['tr.loop', 'tr.apply', 'tr.parse', 'ph.pair'], ['tr.assign', 'tr.state', 'tr.loop'], ['tr.checkpoint', 'tr.state', 'tr.load'], ['tr.save'],
+       ['tr.dedupe', 'tr.state'], ['tr.signals', 'tr.stop', 'tr.consumer'], ['cmp.main', 'ph.bins']],
+  s9: [['df.trigger'], ['df.trigger', 'df.ingest'], ['co.redpanda'], ['co.trigger'], ['df.trigger', 'tr.signals']],
+  k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
+};
+const codeCache = {};
+async function getCode(k) {
+  if (!codeCache[k]) {
+    const [, f, find, n] = CODE[k];
+    codeCache[k] = fetch(`/api/snippet?file=${encodeURIComponent(f)}&find=${encodeURIComponent(find)}&n=${n}`).then(r => r.json())
+      .catch(() => ({error: 'lab server too old: restart `just lab` to get /api/snippet'}));
+  }
+  return codeCache[k];
+}
+const escH = x => String(x).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+async function renderCode(el, keys, sel, pinned) {
+  keys = keys.filter(k => CODE[k]); if (!keys.length) return;
+  const k = keys.includes(sel) ? sel : keys[0], r = await getCode(k);
+  const body = r.error ? `<pre style="padding:10px 14px;color:var(--crit)">${escH(r.error)}</pre>` :
+    '<pre>' + r.lines.map((l, i) => `<span class="ln">${r.start + i}</span>` +
+      (/^\s*(#|\/\/)/.test(l) ? `<span class="cm">${escH(l)}</span>` : escH(l).replace(/(\s#\s.*|\s\/\/\s.*)$/, '<span class="cm">$1</span>'))).join('\n') + '</pre>';
+  el.innerHTML = `<div class="ch"><b>${escH(CODE[k][0])}</b><code>${escH(r.file || CODE[k][1])}${r.start ? ':' + r.start : ''}</code>
+    ${keys.length > 1 ? `<span class="tabs">${keys.map(x => `<button data-ck="${x}" class="${x === k ? 'on' : ''}">${x}</button>`).join('')}</span>` : ''}
+    ${r.lines ? `<a href="/code?file=${encodeURIComponent(r.file)}&from=${r.start}&to=${r.start + r.lines.length - 1}" target="_blank" rel="noopener">full file ↗</a>
+      <a href="vscode://file${encodeURIComponent(r.abs).replace(/%2F/g, '/')}:${r.start}" title="opens the file at this line in VS Code">open in VS Code</a>` : ''}
+    <span style="flex:1"></span>${pinned ? '<button class="x" data-copy>copy</button><button class="x" data-close>✕</button>' : '<span class="hint" style="margin:0">click the thing to pin</span>'}</div>${body}`;
+  el.querySelectorAll('[data-ck]').forEach(b => b.onclick = ev => { ev.stopPropagation(); renderCode(el, keys, b.dataset.ck, pinned); });
+  const cp = el.querySelector('[data-copy]'); if (cp) cp.onclick = () => navigator.clipboard?.writeText(r.lines ? r.lines.join('\n') : '');
+  const cl = el.querySelector('[data-close]'); if (cl) cl.onclick = () => { el.style.display = 'none'; document.querySelectorAll('#sl-code button.on').forEach(b => b.classList.remove('on')); };
+  el.style.display = 'block';
+}
+(() => {
+  const pop = $('code-pop'); let cur = null, hideT = null;
+  function place(e) {
+    const r = pop.getBoundingClientRect(), x = Math.min(e.clientX + 16, innerWidth - r.width - 10), y = e.clientY + 18 + r.height > innerHeight ? Math.max(8, e.clientY - r.height - 12) : e.clientY + 18;
+    pop.style.left = x + 'px'; pop.style.top = y + 'px';
+  }
+  document.addEventListener('mouseover', e => {
+    if (e.target.closest('#code-pop')) { clearTimeout(hideT); return; }
+    const t = e.target.closest('[data-code]');
+    if (!t) { if (cur) hideT = setTimeout(() => { pop.style.display = 'none'; cur = null; }, 250); return; }
+    clearTimeout(hideT);
+    if (t !== cur) { cur = t; renderCode(pop, t.dataset.code.split(','), null, false).then(() => place(e)); }
+  });
+  document.addEventListener('click', e => {           // click a [data-code] thing: pin it under the slides
+    const t = e.target.closest('[data-code]'); if (!t || e.target.closest('#k8s-nodes')) return;
+    pop.style.display = 'none'; cur = null;
+    renderCode($('code-pin'), t.dataset.code.split(','), null, true);
+    if (t.closest('#sl-code')) { document.querySelectorAll('#sl-code button').forEach(b => b.classList.toggle('on', b === t)); }
+    else $('code-pin').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  });
+})();
 
 /* ===== Slides: small canvas animations (Kafka basics, then one deck per step) ===== */
 (() => {
@@ -1799,6 +1915,10 @@ function renderTopic(s) {
     const s = slides[cur];
     (s.controls || []).forEach(c => { st[c.key] = c.options[0][0]; });
     $('sl-title').textContent = s.title;
+    const keys = (SLIDE_CODE[deck.id] || [])[cur] || [];
+    $('sl-code').innerHTML = keys.length ? 'Code behind this slide (hover to see, click to keep it open):' +
+      keys.map(k => `<button data-code="${k}" title="${escH(CODE[k][1])}">${escH(CODE[k][1].split('/').pop())} · ${k.split('.').pop()}</button>`).join('') : '';
+    $('code-pin').style.display = 'none';
     $('sl-text').innerHTML = s.text.map(x => `<li>${x}</li>`).join('');
     const ctl = $('sl-ctl'); ctl.innerHTML = '';
     for (const c of s.controls || []) {
@@ -1832,9 +1952,11 @@ function renderTopic(s) {
     requestAnimationFrame(loop);
   }
   fit(); show((+new URLSearchParams(location.search).get('slide') || 1) - 1); requestAnimationFrame(loop);
+  const pin = qs.get('code'); if (pin && CODE[pin]) renderCode($('code-pin'), [pin], null, true).then(() => $('slides-card').scrollIntoView());   // ?code=tr.save
 })();
 </script>
 
 
+<div class="code-box" id="code-pop"></div>
 </body>
 </html>

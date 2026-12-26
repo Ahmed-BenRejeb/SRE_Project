@@ -12,6 +12,7 @@
     "      kafka {prom_url, topic}: read partitions, consumer groups and lag from Redpanda's Prometheus metrics,",
     "      mode: only active for this sender (python|d2).",
     "      histogram_url: GET returning {lo, hi, counts} (log bins): shown as the live spectrum panel,",
+    "      code: keys of the CODE table in index.html: hovering the node shows that code, live from the repo,",
     "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N')."
   ],
   "nodes": [
@@ -47,7 +48,15 @@
       "color": "ingest",
       "col": 3,
       "row": 0,
-      "builtin": "ingest"
+      "builtin": "ingest",
+      "code": [
+        "in.produce",
+        "in.kafka",
+        "in.validate",
+        "in.shutdown",
+        "df.ingest",
+        "k.ing"
+      ]
     },
     {
       "id": "redpanda",
@@ -115,7 +124,13 @@
             "app=redpanda"
           ]
         }
-      }
+      },
+      "code": [
+        "co.redpanda",
+        "co.topics",
+        "k.rp.sts",
+        "k.rp.svc"
+      ]
     },
     {
       "id": "trigger",
@@ -189,7 +204,15 @@
             "app=trigger"
           ]
         }
-      }
+      },
+      "code": [
+        "tr.loop",
+        "tr.apply",
+        "tr.checkpoint",
+        "tr.save",
+        "df.trigger",
+        "k.trig"
+      ]
     },
     {
       "id": "oha",
