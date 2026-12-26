@@ -1196,7 +1196,13 @@ const CODE = {
   'k.trig':      ['trigger StatefulSet with its own disk', 'deploy/tier0/trigger.yaml', 'kind: StatefulSet', 51],
   'k.argo':      ['ArgoCD app: selfHeal, prune, ignore replicas', 'deploy/apps/tier0.yaml', 'syncPolicy:', 7],
   'k.kust':      ['kustomization: image tags = the deploy', 'deploy/tier0/kustomization.yaml', 'images:', 8],
-  'just.push':   ['just push: build, tag with the commit, push', 'justfile', 'push:', 12],
+  'just.push':   ['just push: build, tag with the commit, push', 'justfile', 'push *svcs', 16],
+  'in.metrics':    ['ingest/metrics.go: the three metrics', 'ingest/metrics.go', 'var latencyBuckets', 40],
+  'in.mux':        ['ingest: routes, with Prometheus middleware', 'ingest/main.go', 'mux := http.NewServeMux()', 8],
+  'tr.metrics':    ['trigger: metric definitions (counter vs gauge, why)', 'trigger/trigger.py', '# ---- Prometheus metrics (step 12)', 38],
+  'tr.mexpose':    ['trigger: /metrics, gauges filled at scrape time', 'trigger/trigger.py', 'elif self.path == "/metrics":', 10],
+  'k.sm':          ['ServiceMonitors: what Prometheus scrapes', 'deploy/observability/servicemonitors.yaml', 'apiVersion: monitoring.coreos.com/v1', 40],
+  'k.mon':         ['ArgoCD app: kube-prometheus-stack values', 'deploy/apps/monitoring.yaml', 'spec:', 50],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1205,6 +1211,7 @@ const SLIDE_CODE = {
   s8: [['tr.loop', 'tr.apply', 'tr.parse', 'ph.pair'], ['tr.assign', 'tr.state', 'tr.loop'], ['tr.checkpoint', 'tr.state', 'tr.load'], ['tr.save'],
        ['tr.dedupe', 'tr.state'], ['tr.signals', 'tr.stop', 'tr.consumer'], ['cmp.main', 'ph.bins']],
   s9: [['df.trigger'], ['df.trigger', 'df.ingest'], ['co.redpanda'], ['co.trigger'], ['df.trigger', 'tr.signals']],
+  s12: [['in.metrics', 'in.mux', 'tr.mexpose'], ['in.metrics', 'tr.metrics'], ['k.sm', 'k.mon'], ['tr.metrics']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -1905,11 +1912,97 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  /* ---------- deck: step 12, metrics ---------- */
+  const step12 = [
+    { title: '1 · Prometheus pulls numbers from every pod',
+      text: ['Each of our programs keeps some numbers in memory (requests answered, events counted…) and shows them as plain text at <code>GET /metrics</code>.',
+             '<b>Prometheus</b> visits every pod\'s /metrics every few seconds (a <b>scrape</b>) and stores each number with a timestamp: a <b>time series</b>. Our programs never send anything.',
+             'Pull has a nice property: if a scrape fails, Prometheus knows the pod is down (<code>up = 0</code>). With push, silence could mean "down" or "nothing happened".',
+             '<b>Grafana</b> doesn\'t store anything: it asks Prometheus questions (PromQL) and draws the answers.'],
+      draw(t) {
+        const T = t % 10;
+        const pods = [['ingest', '--ingest', 60], ['trigger', '--trigger', 160], ['redpanda-0', '--kafka', 260]];
+        pods.forEach(([n, c, y]) => { box(40, y - 25, 200, 60, n, c, 'GET /metrics'); });
+        box(470, 110, 240, 110, 'Prometheus', '--crit', 'scrapes every 5 s · stores series');
+        box(950, 110, 200, 110, 'Grafana', '--warn', 'asks PromQL, draws');
+        pods.forEach(([, c, y], i) => { const ph = (T + i * 0.4) % 2.5, f = Math.min(1, ph / 0.8);
+          arrow(472, 165, 244, y + 5, C('--edge'));
+          if (ph < 0.8) rr(lerp(470, 245, f) - 20, lerp(165, y + 5, f) - 9, 40, 18, 5, soft('--crit', 50), null);
+          else if (ph < 1.6) { const g = (ph - 0.8) / 0.8; rr(lerp(245, 470, g) - 28, lerp(y + 5, 165, g) - 9, 56, 18, 5, soft(c, 60), null); tx('numbers', lerp(245, 470, g), lerp(y + 5, 165, g) + 4, C('--text'), 10, 700); } });
+        arrow(712, 165, 948, 165, C('--warn')); tx('PromQL query', 830, 155, C('--text-2'), 11, 600);
+        ctx.strokeStyle = C('--crit'); ctx.lineWidth = 2; ctx.beginPath();
+        for (let k = 0; k < 40; k++) { const x = 490 + k * 5, y = 300 - (k * k) / 40 - 6 * Math.sin(k / 3 + T); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke();
+        tx('one time series', 590, 318, C('--text-2'), 11, 600);
+        status('red = Prometheus asks · coloured = the pod answers with its current numbers');
+      } },
+    { title: '2 · Three kinds of numbers: counter, gauge, histogram',
+      controls: [{key: 'k', options: [['counter', 'counter'], ['gauge', 'gauge'], ['hist', 'histogram']]}],
+      text: ['<b>Counter</b>: only goes up (requests served, events counted). It restarts at 0 when the process restarts. You never graph it raw: <code>rate(x[1m])</code> = "per second over the last minute", and rate() spots the reset and handles it.',
+             '<b>Gauge</b>: goes up and down (memory in use, consumer lag, events in the histogram state). Graph it as it is. Our trigger\'s state totals are gauges because they come back from the checkpoint after a restart: as a counter, that jump would look like a reset and become a huge fake spike.',
+             '<b>Histogram</b>: counts observations into buckets (≤ 1 ms, ≤ 5 ms…). From the buckets, <code>histogram_quantile(0.99, …)</code> estimates the <b>p99</b>: 99% of requests were faster than this. Averages hide the slow ones; p99 shows them.'],
+      draw(t, s) {
+        const T = t % 12, k = s.k;
+        ctx.strokeStyle = C('--edge'); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(80, 290); ctx.lineTo(1120, 290); ctx.stroke();
+        if (k === 'counter') {
+          ctx.strokeStyle = C('--sim'); ctx.lineWidth = 2.5; ctx.beginPath();
+          for (let x = 0; x <= Math.min(1, T / 9) * 1000; x += 4) { const raw = x < 600 ? x * 0.35 : (x - 600) * 0.35; const y = 290 - raw; x ? ctx.lineTo(80 + x, y) : ctx.moveTo(80 + x, y); } ctx.stroke();
+          if (T > 5.4) { tx('restart → counter back to 0', 690, 250, C('--crit'), 12, 800); }
+          ctx.strokeStyle = C('--good'); ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(80, 200); ctx.lineTo(80 + Math.min(1, T / 9) * 1000, 200); ctx.stroke(); ctx.setLineDash([]);
+          tx('raw counter (blue)', 200, 60, C('--sim'), 13, 800); tx('rate(…[1m]): steady per-second value, ignores the reset (green)', 600, 60, C('--good'), 13, 800);
+          status('graph rate() of a counter, never the counter itself');
+        } else if (k === 'gauge') {
+          ctx.strokeStyle = C('--warn'); ctx.lineWidth = 2.5; ctx.beginPath();
+          for (let x = 0; x <= Math.min(1, T / 9) * 1000; x += 4) { const y = 200 - 70 * Math.sin(x / 90) - 30 * Math.sin(x / 23); x ? ctx.lineTo(80 + x, y) : ctx.moveTo(80 + x, y); } ctx.stroke();
+          tx('consumer lag: goes up when the trigger falls behind, down when it catches up', 600, 60, C('--warn'), 13, 800);
+          status('a gauge is the current value: graph it directly');
+        } else {
+          const b = [['≤1ms', 30], ['≤2ms', 55], ['≤5ms', 80], ['≤10ms', 40], ['≤25ms', 12], ['≤50ms', 5], ['≤100ms', 2], ['≤250ms', 1]];
+          const f = Math.min(1, T / 5); let cum = 0; const tot = b.reduce((a, x) => a + x[1], 0);
+          b.forEach(([l, v], i) => { const h = v * f * 2.4; rr(140 + i * 120, 290 - h, 90, h, 4, soft('--trigger', 60), null); tx(l, 185 + i * 120, 308, C('--text-2'), 11, 600); cum += v;
+            if (cum / tot >= 0.99 && !s._p) s._p = l; });
+          tx('requests per latency bucket', 600, 60, C('--trigger'), 13, 800);
+          if (T > 5) tx('p99 ≈ the bucket where 99% of requests are covered → ≤ 100 ms', 600, 90, C('--text'), 13, 800);
+          status('the average here is ~4 ms; the p99 is ~100 ms: the slow tail is what users feel');
+        }
+      } },
+    { title: '3 · How Prometheus knows what to scrape: ServiceMonitor → Operator',
+      text: ['We never edit Prometheus\'s config file. We create a <b>ServiceMonitor</b>: a small Kubernetes object saying "scrape the pods behind Services labelled app=ingest, port http, path /metrics, every 5 s".',
+             'The <b>Prometheus Operator</b> (a controller, the same observe → compare → act loop) sees it, rewrites Prometheus\'s scrape config, and Prometheus reloads. No restart.',
+             'Prometheus scrapes <b>each pod</b>, not the Service. With 2 ingest pods there are 2 series; <code>sum()</code> adds them. That\'s exactly what the lab\'s /stats couldn\'t do (it hit one random pod).',
+             'Everything (chart, ServiceMonitors, the dashboard JSON) is in git and deployed by ArgoCD.'],
+      draw(t) {
+        const T = t % 10;
+        box(30, 130, 200, 70, 'ServiceMonitor', '--oha', 'app=ingest · /metrics · 5s');
+        box(330, 130, 220, 70, 'Prometheus Operator', '--kafka', 'controller loop');
+        box(650, 130, 220, 70, 'Prometheus', '--crit', 'scrape config updated');
+        arrow(232, 165, 328, 165, C('--oha')); arrow(552, 165, 648, 165, C('--kafka'));
+        if (T > 1) tx('watches', 280, 155, C('--text-2'), 11, 600); if (T > 2) tx('rewrites config', 600, 155, C('--text-2'), 11, 600);
+        if (T > 3) { [['ingest pod A', 60], ['ingest pod B', 200]].forEach(([n, y], i) => { pod(980, y, n, 'GET /metrics', '--good'); arrow(872, 165, 978, y + 23, C('--crit')); }); }
+        if (T > 5) tx('2 pods → 2 series → sum() in Grafana', 760, 300, C('--text'), 13, 800);
+        status(T > 3 ? 'Prometheus scrapes each pod behind the Service' : 'you declare what to scrape; the operator does the config');
+      } },
+    { title: '4 · Freshness: how old is an event when it reaches the histogram?',
+      text: ['The sim stamps every event with <code>sent_at_ns</code> when it sends it. When the trigger counts the event, it records <b>now − sent_at_ns</b> in a histogram: <code>trigger_event_age_seconds</code>.',
+             'That is the <b>end-to-end latency</b> of the whole pipeline (sim → ingest → Redpanda → trigger), the number a user of the live plot cares about. It\'s the freshness SLI for T00.5 and T13.',
+             'It only works because the sim and the trigger read the <b>same clock</b> (one machine). Across machines you need synchronised clocks (NTP, PTP), or the number includes their difference.',
+             'During the full replay the trigger can run minutes behind: that shows up here directly, as large ages.'],
+      draw(t) {
+        const T = t % 9, hops = [['detector-sim', '--sim', 40], ['ingest', '--ingest', 320], ['Redpanda', '--kafka', 600], ['trigger', '--trigger', 880]];
+        hops.forEach(([n, c, x]) => box(x, 120, 200, 70, n, c));
+        for (let i = 0; i < 3; i++) arrow(hops[i][2] + 202, 155, hops[i + 1][2] - 2, 155);
+        const f = Math.min(1, T / 5), x = lerp(140, 980, f);
+        rr(x - 60, 205, 120, 26, 8, soft('--sim', 60), null); tx('sent_at = 12:00:00.000', x, 222, C('--text'), 10, 700);
+        if (T > 5) { tx('counted at 12:00:00.180 → age = 0.18 s', 980, 270, C('--good'), 13, 800); }
+        status(T > 5 ? 'one observation in trigger_event_age_seconds; Grafana shows p50 and p99 of all of them' : 'the event carries its send time through every hop');
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
     {id: 's9', label: 'Step 9 · containers', h2: 'Step 9: containers', slides: step9},
     {id: 'k8s', label: 'Steps 10–11 · Kubernetes', h2: 'Steps 10–11: Kubernetes and GitOps', slides: stepK},
+    {id: 's12', label: 'Step 12 · metrics', h2: 'Step 12: Prometheus and Grafana', slides: step12},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;
