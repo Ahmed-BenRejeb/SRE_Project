@@ -38,6 +38,7 @@ def encode_chunk(chunk, first_id):
     starts = np.concatenate([[0], np.cumsum(counts)])     # where each event's muons begin
     pt, eta, phi, q = (ak.flatten(chunk[b]).to_numpy() for b in BRANCHES)
     prefix = f'{{"v":{SCHEMA_VERSION},"dataset":"{DATASET}","event_id":'
+    # `yield` makes this a generator: it hands out one event at a time, only when the caller asks.
     for i in range(len(counts)):
         body = ",".join(
             f'{{"pt":{pt[j]},"eta":{eta[j]},"phi":{phi[j]},"charge":{q[j]}}}'
@@ -81,6 +82,7 @@ class HttpSink:
         self.accepted = self.rejected = self.failed = 0
 
     def send(self, line):
+        """POST one event and count the outcome: 202 accepted, 4xx rejected, anything else failed."""
         try:
             if self.conn is None:
                 self.conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
@@ -109,6 +111,8 @@ class HttpSink:
 
 
 def main():
+    """Read the ROOT file chunk by chunk, turn each event into a v1 JSON message, and send it
+    (stdout or HTTP) on schedule: event n leaves at t0 + n/rate. Progress goes to stderr."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--rate", type=float, default=1000, help="events/s; 0 = as fast as possible")
     ap.add_argument("--start", type=int, default=0, help="first event_id (file entry)")

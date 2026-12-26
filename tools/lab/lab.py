@@ -724,6 +724,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(LAB.state(int(q.get("since", 0)), q.get("pv", "")))
         elif path == "/api/snippet":
             self._json(*snippet(parse_qs(query)))
+        elif path in STATIC:
+            body = (HERE / path.lstrip("/")).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", STATIC[path] + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path == "/code":
             code, page = code_page(parse_qs(query))
             body = page.encode()
@@ -767,6 +774,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 SNIPPET_FILES = {".py", ".go", ".yaml", ".yml", ".json", ".toml"}
+STATIC = {"/code-theme.css": "text/css", "/highlight.js": "text/javascript"}   # served from tools/lab/
 
 
 def snippet(q):
@@ -800,24 +808,34 @@ def code_page(q):
     if p is None:
         return 403, f"<p>not allowed: {html.escape(rel)}</p>"
     a, b = int(q.get("from", ["0"])[0] or 0), int(q.get("to", ["0"])[0] or 0)
-    rows = []
-    for k, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
-        cls = ' class="hl"' if a <= k <= b else ""
-        rows.append(f'<tr id="L{k}"{cls}><td class="n"><a href="#L{k}">{k}</a></td><td><pre>{html.escape(line) or " "}</pre></td></tr>')
+    src = json.dumps({"file": rel, "text": p.read_text(errors="replace"), "from": a, "to": b}).replace("</", "<\\/")
     return 200, f"""<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(rel)}</title><style>
 :root {{ --bg:#fff; --fg:#161a2e; --dim:#a0a6bf; --hl:#fff4d6; --bd:#e4e7f2; }}
 :root[data-theme=dark] {{ --bg:#0e1120; --fg:#e9ebf5; --dim:#5f6684; --hl:#3a3115; --bd:#272c44; }}
-body {{ margin:0; background:var(--bg); color:var(--fg); font:13px/1.5 "JetBrains Mono", ui-monospace, monospace; }}
-header {{ position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--bd); padding:10px 16px; font-family:Inter,sans-serif; }}
+body {{ margin:0; background:var(--bg); color:var(--fg); font:13px/1.55 "JetBrains Mono", ui-monospace, monospace; }}
+header {{ position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--bd); padding:10px 16px; font-family:Inter,sans-serif; z-index:1; }}
 header a {{ color:inherit; margin-left:14px; font-size:12px; }}
 table {{ border-collapse:collapse; width:100%; }} td {{ padding:0 10px; vertical-align:top; }}
 td.n {{ width:1%; text-align:right; user-select:none; }} td.n a {{ color:var(--dim); text-decoration:none; }}
 pre {{ margin:0; white-space:pre-wrap; }} tr.hl {{ background:var(--hl); }}
-</style><script>try{{document.documentElement.dataset.theme=localStorage.getItem('lab-theme')||'light'}}catch(e){{}}</script></head><body>
+</style><link rel="stylesheet" href="/code-theme.css">
+<script>try{{document.documentElement.dataset.theme=localStorage.getItem('lab-theme')||'light'}}catch(e){{}}</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/dockerfile.min.js"></script>
+<script src="/highlight.js"></script>
+</head><body>
 <header><b>{html.escape(rel)}</b> <span style="color:var(--dim)">· lines {a}–{b} highlighted · read live from disk</span>
 <a href="vscode://file{html.escape(str(p))}:{a or 1}">open in VS Code</a></header>
-<table>{''.join(rows)}</table>
-<script>const r=document.getElementById(location.hash.slice(1)||'L{max(1, a - 6)}'); if(r) r.scrollIntoView();</script></body></html>"""
+<table id="t"></table>
+<script>
+const SRC = {src};
+// highlight.js loads with `defer`, so render once the page (and it) has loaded
+window.addEventListener('DOMContentLoaded', () => {{
+document.getElementById('t').innerHTML = hlLines(SRC.text, SRC.file).map((l, i) => {{ const k = i + 1;
+  return `<tr id="L${{k}}"${{k >= SRC.from && k <= SRC.to ? ' class="hl"' : ''}}><td class="n"><a href="#L${{k}}">${{k}}</a></td><td><pre>${{l || ' '}}</pre></td></tr>`; }}).join('');
+const r = document.getElementById(location.hash.slice(1) || 'L' + Math.max(1, SRC.from - 6)); if (r) r.scrollIntoView();
+}});
+</script></body></html>"""
 
 
 def _raise_interrupt(signum, frame):

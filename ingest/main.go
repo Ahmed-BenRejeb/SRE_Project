@@ -3,9 +3,10 @@
 // "stored in the log", not just "received". Run with -brokers "" for the old count-only mode.
 //
 // Endpoints:
-//   POST /events   one event as JSON            -> 202 stored · 400 invalid · 413 too big · 503 not stored
-//   GET  /stats    counters as JSON (tools/lab)
-//   GET  /metrics  Prometheus metrics (step 12, see metrics.go)
+//
+//	POST /events   one event as JSON            -> 202 stored · 400 invalid · 413 too big · 503 not stored
+//	GET  /stats    counters as JSON (tools/lab)
+//	GET  /metrics  Prometheus metrics (step 12, see metrics.go)
 package main
 
 import (

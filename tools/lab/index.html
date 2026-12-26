@@ -175,6 +175,10 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 #sl-ctl button.on { background: var(--kafka); color: #fff; border-color: var(--kafka); }
 #sl-text li { margin-bottom: 6px; }
 </style>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/dockerfile.min.js"></script>
+<link rel="stylesheet" href="/code-theme.css">
+<script src="/highlight.js"></script>
 </head>
 <body>
 <main>
@@ -1199,6 +1203,7 @@ const SLIDE_CODE = {
   s9: [['df.trigger'], ['df.trigger', 'df.ingest'], ['co.redpanda'], ['co.trigger'], ['df.trigger', 'tr.signals']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
+
 const codeCache = {};
 async function getCode(k) {
   if (!codeCache[k]) {
@@ -1213,8 +1218,7 @@ async function renderCode(el, keys, sel, pinned) {
   keys = keys.filter(k => CODE[k]); if (!keys.length) return;
   const k = keys.includes(sel) ? sel : keys[0], r = await getCode(k);
   const body = r.error ? `<pre style="padding:10px 14px;color:var(--crit)">${escH(r.error)}</pre>` :
-    '<pre>' + r.lines.map((l, i) => `<span class="ln">${r.start + i}</span>` +
-      (/^\s*(#|\/\/)/.test(l) ? `<span class="cm">${escH(l)}</span>` : escH(l).replace(/(\s#\s.*|\s\/\/\s.*)$/, '<span class="cm">$1</span>'))).join('\n') + '</pre>';
+    '<pre>' + hlLines(r.lines.join('\n'), r.file).map((l, i) => `<span class="ln">${r.start + i}</span>${l}`).join('\n') + '</pre>';
   el.innerHTML = `<div class="ch"><b>${escH(CODE[k][0])}</b><code>${escH(r.file || CODE[k][1])}${r.start ? ':' + r.start : ''}</code>
     ${keys.length > 1 ? `<span class="tabs">${keys.map(x => `<button data-ck="${x}" class="${x === k ? 'on' : ''}">${x}</button>`).join('')}</span>` : ''}
     ${r.lines ? `<a href="/code?file=${encodeURIComponent(r.file)}&from=${r.start}&to=${r.start + r.lines.length - 1}" target="_blank" rel="noopener">full file ↗</a>

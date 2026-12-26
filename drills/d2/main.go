@@ -38,6 +38,9 @@ type counters struct {
 // and without -race the final count silently comes out too low.
 type racyCounters struct{ accepted int64 }
 
+// main wires the pool together: one producer goroutine reads stdin into the `jobs` channel,
+// N worker goroutines take jobs and POST them, a reporter logs once per second, and main waits
+// for the workers to finish before printing the totals.
 func main() {
 	url := flag.String("url", "http://localhost:8090/events", "ingest endpoint")
 	workers := flag.Int("workers", 4, "number of goroutines sending in parallel")
@@ -72,6 +75,7 @@ func main() {
 
 	var c counters
 	var rc racyCounters
+	// make(chan T, n) creates a channel: a thread-safe queue between goroutines holding up to n items.
 	jobs := make(chan []byte, *queue) // bounded: when full, the reader blocks (backpressure)
 
 	// ---- producer: stdin -> jobs ----
@@ -82,8 +86,11 @@ func main() {
 		for sc.Scan() {
 			// Scanner reuses its buffer for the next line, so copy before handing it off.
 			// Sharing that buffer with a worker would be a data race too.
+			// append to an empty slice = a fresh copy. The `...` spreads the source slice's elements.
 			line := append([]byte(nil), sc.Bytes()...)
 			c.read.Add(1)
+			// `jobs <- line` sends into the channel (waits while it is full). select picks whichever
+			// is possible first: sending, or noticing that ctx was cancelled.
 			select {
 			case jobs <- line:
 			case <-ctx.Done():
@@ -103,6 +110,7 @@ func main() {
 				select {
 				case <-ctx.Done():
 					return
+				// `<-jobs` receives from the channel; ok is false once it is closed and empty.
 				case line, ok := <-jobs:
 					if !ok {
 						return // channel closed and empty: all work done
@@ -125,6 +133,7 @@ func main() {
 	}
 
 	// ---- reporter ----
+	// chan struct{}: a channel that carries no data, only a signal. close(done) wakes every reader.
 	done := make(chan struct{})
 	go func() {
 		t := time.NewTicker(time.Second)

@@ -88,6 +88,8 @@ class State:
         os.fsync(d)                       # make the rename itself durable
         os.close(d)
 
+    # @classmethod: called on the class itself (State.load(...)), and `cls` is State. Used here as
+    # a second constructor: build a State from a file instead of from scratch.
     @classmethod
     def load(cls, path: Path, topic: str, n_ids: int) -> "State":
         z = np.load(path)
@@ -101,6 +103,7 @@ class State:
         return s
 
 
+# `-> ...` and `: bytes` are type hints: documentation for readers and tools, not enforced at runtime.
 def parse(raw: bytes):
     """Return (event_id, pair) for a valid v1 event, where pair is None unless the event has
     exactly two opposite-charge muons. Raise ValueError/KeyError/TypeError for a bad message.

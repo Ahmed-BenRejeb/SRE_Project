@@ -6,7 +6,10 @@ import (
 	"math"
 )
 
-// Event is one collision, schema v1 (docs/event-schema.md).
+// Event is one collision, schema v1 (docs/event-schema.md). json.Unmarshal fills it from the body.
+//
+// Go syntax: the `json:"v"` after each field is a *struct tag*: it tells encoding/json which JSON
+// key maps to this field ("v" -> V). Fields must start with a capital letter to be visible to it.
 //
 // Required scalars are pointers so "missing" (nil) can be told apart from a real zero:
 // event_id 0 is a valid ID, but a plain int64 would also be 0 when the field is absent.
@@ -18,6 +21,7 @@ type Event struct {
 	Muons    []Muon  `json:"muons"` // nil = field missing, [] = event with zero muons (valid)
 }
 
+// Muon is one muon of an event: transverse momentum (GeV), pseudorapidity, angle, and charge.
 type Muon struct {
 	Pt     *float64 `json:"pt"`
 	Eta    *float64 `json:"eta"`
@@ -30,6 +34,10 @@ const phiLimit = math.Pi + 1e-6
 
 // Validate checks shape and physical sanity only. Physics selection (2 muons, opposite
 // charge) is the trigger's job: an event ingest drops is indistinguishable from a lost one.
+//
+// It returns nil when the event is fine, or an error describing the first problem found.
+// Go syntax: `switch {` with no value runs the first `case` whose condition is true (a tidy
+// if / else-if chain). `*e.V` reads the int that the pointer e.V points to.
 func (e *Event) Validate() error {
 	switch {
 	case e.V == nil:
@@ -47,6 +55,7 @@ func (e *Event) Validate() error {
 	case e.Muons == nil:
 		return errors.New("missing muons")
 	}
+	// `for i, m := range e.Muons` loops over the slice: i = index, m = a copy of that muon.
 	for i, m := range e.Muons {
 		if m.Pt == nil || m.Eta == nil || m.Phi == nil || m.Charge == nil {
 			return fmt.Errorf("muon %d: missing field", i)
