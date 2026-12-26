@@ -219,7 +219,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 
   <!-- ===== Inside Kubernetes (steps 10-11, LAB_RUNTIME=k8s) ===== -->
   <section class="card" id="k8s-card" style="display:none">
-    <div class="card-head"><h2 style="margin:0">Inside Kubernetes: namespace tier0</h2><span class="hint" id="k8s-sum" style="margin:0"></span></div>
+    <div class="card-head"><h2 style="margin:0">Inside Kubernetes: namespace tier0</h2><span class="hint" id="k8s-sum" style="margin:0"></span><span id="k8s-links" class="hint" style="margin:0 0 0 auto"></span></div>
     <div class="k8s-ctrls" id="k8s-ctrls"></div>
     <div class="k8s-nodes" id="k8s-nodes"></div>
     <h2 style="margin:16px 0 4px">Control-plane events <span class="hint" style="margin:0">(kubectl get events, newest first)</span></h2>
@@ -357,6 +357,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>Crash vs delete.</b> ☠ kill -9 the trigger, then delete its pod instead. Which one waits ~45 s before consuming again, and why (SIGKILL vs SIGTERM → LeaveGroup)? Kill ingest 3 times in a row: watch the restart delay grow (CrashLoopBackOff).</li>
         <li><b>Two triggers.</b> statefulset/trigger +1 → trigger-1 gets its own disk and some partitions. Run 100k events: compare both pods' <code>/stats</code>. Why is neither histogram right?</li>
         <li><b>GitOps fights back.</b> <code>kubectl -n tier0 set image deploy/ingest ingest=busybox</code>, then watch ArgoCD put it back (selfHeal). Why doesn't it undo the lab's replica changes?</li>
+        <li><b>Grafana (step 12).</b> Open the Tier-0 dashboard (link in "Inside Kubernetes"). Run d2 × 16: do the three lines of "Events per second at each hop" sit on top of each other? Now ☠ kill -9 ingest: which panels show it, and how fast?</li>
+        <li><b>Where does ingest's time go?</b> In "Ingest latency", compare "request p99" with "waiting for Redpanda p99". If they're almost equal, what is the bottleneck, and what would you change first?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -552,6 +554,8 @@ function renderK8s(s) {
   }).join('') + (k.pods.some(p => !p.node) ? `<div class="k8s-node"><h3>not scheduled yet</h3>${k.pods.filter(p => !p.node).map(p =>
       `<div class="pod" style="--pc:var(--warn)"><div class="pn">${esc(p.name)}</div><div class="ps">${esc(p.state)}</div></div>`).join('')}</div>` : '');
   $('k8s-ev').innerHTML = k.events.map(e => `<tr><td>${esc(e.t)}</td><td style="color:var(${e.type === 'Warning' ? '--crit' : '--text-2'});font-weight:700">${esc(e.reason)}${e.count > 1 ? ' ×' + e.count : ''}</td><td><code>${esc(e.obj)}</code></td><td class="m">${esc(e.msg)}</td></tr>`).join('');
+  if (s.node_ip && !$('k8s-links').innerHTML) $('k8s-links').innerHTML =
+    `<a href="http://${s.node_ip}:30300/d/tier0-pipeline" target="_blank" rel="noopener">Grafana: Tier-0 dashboard ↗</a> · <a href="http://${s.node_ip}:30900/targets" target="_blank" rel="noopener">Prometheus targets ↗</a>`;
   const tot = k.pods.length, rdy = k.pods.filter(p => p.ready).length;
   setText('k8s-sum', `${rdy}/${tot} pods ready on ${k.nodes.length} nodes`);
 }

@@ -680,7 +680,7 @@ class Lab:
                 "procs": {"ingest": alive(self.ingest) or (RUNTIME == "k8s" and bool((self.k8s or {}).get("ready", {}).get("ingest"))),
                           "sim": alive(self.sim), "d2": alive(self.d2),
                           "oha": alive(self.oha), **{k: alive(v) for k, v in self.generic.items()}},
-                "sender": self.sender, "d2_queue": D2_QUEUE, "runtime": RUNTIME, "k8s": self.k8s,
+                "sender": self.sender, "d2_queue": D2_QUEUE, "runtime": RUNTIME, "k8s": self.k8s, "node_ip": NODE_IP,
                 "ingest": self.ingest_live, "external": self.external, "sim": dict(self.cur),
                 "generic": self.generic_stats, "kafka": self.kafka,
                 "run": run, "runs": list(self.runs), "oha_runs": list(self.oha_runs),
