@@ -1,0 +1,26 @@
+# Step 12. Our side of monitoring: which Services Prometheus scrapes (ServiceMonitors) and the
+# Tier-0 Grafana dashboard. Separate from the chart so it's ours to change.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: observability
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Ahmed-BenRejeb/SRE_Project
+    targetRevision: main
+    path: deploy/observability
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tier0
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      # ServiceMonitor is a CRD installed by the monitoring app. If this app syncs first, skip the
+      # dry run instead of failing; the retry below applies it once the CRD exists.
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 3m}

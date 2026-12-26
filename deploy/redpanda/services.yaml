@@ -6,7 +6,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redpanda
-  labels: {app: redpanda}
+  labels: {app: redpanda, metrics: "true"}   # metrics: picked by the ServiceMonitor (step 12)
 spec:
   clusterIP: None
   publishNotReadyAddresses: true   # brokers must find each other before they report ready

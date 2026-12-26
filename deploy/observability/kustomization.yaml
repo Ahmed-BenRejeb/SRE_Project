@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tier0
+resources:
+  - servicemonitors.yaml
+# The dashboard JSON becomes a ConfigMap; Grafana's sidecar watches for the label and loads it.
+configMapGenerator:
+  - name: tier0-dashboard
+    files:
+      - dashboards/tier0.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+generatorOptions:
+  disableNameSuffixHash: true   # stable name, so ArgoCD updates it in place

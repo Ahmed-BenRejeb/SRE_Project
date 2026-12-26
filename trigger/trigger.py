@@ -10,6 +10,9 @@ State and the offsets it covers are written together, in one atomic rename, so a
 resume from a point where "what we counted" and "where we are in the log" agree. Committing to
 Kafka afterwards only feeds the lag numbers in `rpk group describe` and the lab.
 
+HTTP endpoints (one small server thread):  GET /stats (JSON, for the lab) · /histogram (JSON, the
+live plot) · /plot.png · /metrics (Prometheus, step 12)
+
 Usage:  uv run trigger.py [--fresh] [--brokers localhost:19092] [--topic raw-events]
 """
 
@@ -24,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
+from prometheus_client import (CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, disable_created_metrics,
+                               generate_latest)
 
 from physics import BINS, MUON_MASS, pair_mass
 from plotting import save_plot
@@ -33,7 +38,28 @@ N_EVENTS = 61_540_413  # entries in the ROOT file; event_id is the entry number,
 
 
 def log(msg: str) -> None:
+    """Print one timestamped line. flush=True: write it now, not when a buffer fills up
+    (otherwise `kubectl logs` / the lab would show it late)."""
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+# ---- Prometheus metrics (step 12) -------------------------------------------------------------
+# Prometheus pulls GET /metrics every few seconds and stores each number as a time series.
+# Two kinds of numbers here, on purpose:
+#  - Counters (trigger_messages_total, trigger_pairs_total): what THIS process did since it started.
+#    They restart at 0 when the pod restarts, and Prometheus's rate() handles that reset.
+#  - Gauges (trigger_state): the totals inside the histogram state, restored from the checkpoint.
+#    They survive restarts, so they can't be counters (after a restart they'd jump back to the
+#    checkpoint value, which rate() would misread as a reset and turn into a huge fake spike).
+disable_created_metrics()   # skip the extra *_created series: we never query them
+M_MESSAGES = Counter("trigger_messages", "Kafka messages handled by this process, by outcome",
+                     ["outcome"])           # outcome = event | duplicate | bad | out_of_range
+M_PAIRS = Counter("trigger_pairs", "Opposite-charge muon pairs added to the histogram by this process")
+M_CKPT = Histogram("trigger_checkpoint_duration_seconds", "Time to write one checkpoint (fsync included)",
+                   buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5))
+G_STATE = Gauge("trigger_state", "Totals in the histogram state (restored from the checkpoint)", ["what"])
+G_OFFSET = Gauge("trigger_next_offset", "Next offset the trigger will read, per partition", ["partition"])
+G_CKPT_TS = Gauge("trigger_last_checkpoint_timestamp_seconds", "Unix time of the last checkpoint")
 
 
 class State:
@@ -96,6 +122,9 @@ def parse(raw: bytes):
 
 
 def apply_batch(state: State, msgs) -> None:
+    """Process one batch of Kafka messages: move the bookmarks, skip bad messages and duplicates,
+    then compute all the pair masses of the batch at once (numpy, much faster than one by one)
+    and add them to the histogram."""
     pairs = []
     c = state.c
     for m in msgs:
@@ -131,6 +160,9 @@ def apply_batch(state: State, msgs) -> None:
 
 
 def main():
+    """Load the checkpoint (or start fresh), join the consumer group, serve HTTP, then loop:
+    consume a batch -> apply it -> every few seconds checkpoint and draw the PNG. On SIGTERM or
+    Ctrl-C: one last checkpoint, then leave the group cleanly."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--brokers", default="localhost:19092")
     ap.add_argument("--topic", default="raw-events")
@@ -189,6 +221,9 @@ def main():
     started_ns = time.time_ns()
 
     class Handler(BaseHTTPRequestHandler):
+        """The HTTP endpoints. Runs in its own thread, so it reads the state under `lock`
+        (the main loop may be changing it at that very moment)."""
+
         def _send(self, code, body: bytes, ctype="application/json"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -209,6 +244,15 @@ def main():
                     counts = state.counts.tolist()
                 body = {"lo": float(BINS[0]), "hi": float(BINS[-1]), "counts": counts}
                 self._send(200, json.dumps(body).encode())
+            elif self.path == "/metrics":
+                # Gauges are filled in right now, at scrape time, from the current state.
+                with lock:
+                    for k, v in state.c.items():
+                        G_STATE.labels(k).set(v)
+                    G_STATE.labels("in_histogram").set(int(state.counts.sum()))
+                    for p, o in state.offsets.items():
+                        G_OFFSET.labels(str(p)).set(o)
+                self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
             elif self.path.split("?")[0] == "/plot.png" and args.png.exists():
                 self._send(200, args.png.read_bytes(), "image/png")
             else:
@@ -229,6 +273,8 @@ def main():
     saved_at = state.c["messages"]  # nothing new since the last checkpoint -> skip writing it
 
     def checkpoint():
+        """Save state + offsets atomically, THEN commit the offsets to Kafka (for lag display).
+        `nonlocal saved_at`: assign to the variable of main(), not create a new local one."""
         nonlocal saved_at
         if state.c["messages"] == saved_at and args.checkpoint.exists():
             return
@@ -239,6 +285,8 @@ def main():
             saved_at = state.c["messages"]
         info.update(checkpoints=info["checkpoints"] + 1, last_checkpoint_ns=time.time_ns(),
                     checkpoint_ms=round((time.perf_counter() - t) * 1000, 1))
+        M_CKPT.observe(time.perf_counter() - t)
+        G_CKPT_TS.set(time.time())
         if offs:
             try:   # after the checkpoint, never before: a committed offset must never be ahead of saved state
                 consumer.commit(offsets=offs, asynchronous=False)
@@ -246,6 +294,8 @@ def main():
                 log(f"commit skipped: {e}")
 
     def png():
+        """Redraw docs/img/dimuon_live.png from a copy of the histogram (copied under the lock,
+        drawn outside it, so drawing never blocks the consumer for long)."""
         with lock:
             counts = state.counts.copy()
             c = dict(state.c)
@@ -261,7 +311,13 @@ def main():
         msgs = consumer.consume(num_messages=5000, timeout=0.5)
         if msgs:
             with lock:
+                before = dict(state.c)
                 apply_batch(state, msgs)
+                # metrics: what this batch did = the change in each counter
+                for outcome, key in (("event", "events"), ("duplicate", "duplicates"), ("bad", "bad"),
+                                     ("out_of_range", "out_of_range")):
+                    M_MESSAGES.labels(outcome).inc(state.c[key] - before[key])
+                M_PAIRS.inc(state.c["selected"] - before["selected"])
         now = time.monotonic()
         if now >= next_ckpt:
             checkpoint()

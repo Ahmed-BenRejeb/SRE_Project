@@ -1,0 +1,52 @@
+package main
+
+// Prometheus metrics (step 12).
+//
+// How it works: Prometheus *pulls*. Every few seconds it sends GET /metrics to each ingest pod and
+// stores every number it gets back as a time series (value over time). Grafana then queries
+// Prometheus to draw graphs. Ingest itself never pushes anything; it only keeps numbers in memory.
+//
+// Naming conventions (Prometheus best practice):
+//   - counters end in _total and only ever go up (they reset to 0 when the process restarts;
+//     Prometheus's rate() function detects the reset and handles it);
+//   - durations are in seconds and end in _seconds;
+//   - labels (like code="202") split one metric into series you can filter or group by.
+//     Keep label values few: one series per value, so never put an event_id in a label.
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+// Latency buckets, in seconds: 0.5 ms up to 5 s. A request is counted in every bucket whose upper
+// bound is >= its duration, so Prometheus can later estimate percentiles from the counts.
+var latencyBuckets = []float64{.0005, .001, .002, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5}
+
+// `var ( ... )` declares several package-level variables at once. They are created when the
+// program starts, before main() runs.
+var (
+	// promauto.New... creates the metric AND registers it in the default registry, which is what
+	// promhttp.Handler() (GET /metrics) prints. A CounterVec is a family of counters: one per value
+	// of the "code" label (202, 400, 413, 503).
+	requests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ingest_requests_total",
+		Help: "POST /events requests, by HTTP status code.",
+	}, []string{"code"})
+
+	// A histogram: counts of requests per latency bucket, plus their sum and count. In Grafana:
+	//   histogram_quantile(0.99, sum by (le) (rate(ingest_request_duration_seconds_bucket[1m])))
+	// = the p99 latency over the last minute.
+	requestSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ingest_request_duration_seconds",
+		Help:    "Time from receiving a POST /events to sending the response, by HTTP status code.",
+		Buckets: latencyBuckets,
+	}, []string{"code"})
+
+	// Only the wait for Redpanda's ack. Comparing it with requestSeconds shows where the time goes:
+	// if the two are almost equal, ingest is waiting on Redpanda, not doing its own work.
+	produceSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "ingest_produce_duration_seconds",
+		Help:    "Time spent in ProduceSync waiting for Redpanda's acknowledgement (acks=all).",
+		Buckets: latencyBuckets,
+	})
+)

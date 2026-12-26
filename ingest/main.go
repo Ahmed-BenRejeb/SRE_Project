@@ -1,6 +1,11 @@
 // ingest: receives v1 events over HTTP, validates them, and produces them to Redpanda (Kafka API).
 // It answers 202 only after Redpanda has acknowledged the event (acks=all), so a 202 means
 // "stored in the log", not just "received". Run with -brokers "" for the old count-only mode.
+//
+// Endpoints:
+//   POST /events   one event as JSON            -> 202 stored · 400 invalid · 413 too big · 503 not stored
+//   GET  /stats    counters as JSON (tools/lab)
+//   GET  /metrics  Prometheus metrics (step 12, see metrics.go)
 package main
 
 import (
@@ -19,11 +24,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// Counters are shared by every request goroutine, so they must be atomic:
-// a plain `accepted++` from many goroutines at once loses increments (a data race).
+// stats holds the counters shown by GET /stats.
+// Every request runs in its own goroutine (Go's lightweight thread), and many run at the same
+// time, so the counters must be atomic: a plain `accepted++` from many goroutines at once loses
+// increments (a data race). atomic.Int64 does the read-add-write as one indivisible step.
 type stats struct {
 	accepted      atomic.Int64 // 202: valid, and (with Kafka) acknowledged by Redpanda
 	rejected      atomic.Int64 // 400: bad JSON or failed validation
@@ -31,19 +39,25 @@ type stats struct {
 	produceFailed atomic.Int64 // 503: valid, but Redpanda did not confirm in time
 }
 
+// server bundles everything the HTTP handlers need. The handlers are methods on *server
+// (see `func (s *server) ...` below), so they can all reach the same stats and Kafka client.
 type server struct {
 	stats   stats
 	print   bool
 	started time.Time
-	kafka   *kgo.Client // nil = count-only mode (-brokers "")
+	kafka   *kgo.Client // a pointer; nil means count-only mode (-brokers "")
 	topic   string
 	timeout time.Duration // how long a request may wait for Redpanda's ack
 }
 
-// getStats returns the counters as JSON, for tools/lab (and a preview of step 12's /metrics).
+// getStats returns the counters as JSON, for tools/lab.
 // Counters live in memory: they restart at 0 with the process, and a kill -9 loses them.
+//
+// Go syntax: `func (s *server) getStats(...)` is a *method*: `s` is the server it is called on,
+// like `self` in Python. `*server` means s is a pointer, so all requests share one server.
 func (s *server) getStats(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	// map[string]any = a dictionary from string to any type, encoded straight into the response.
 	json.NewEncoder(w).Encode(map[string]any{
 		"accepted":       s.stats.accepted.Load(),
 		"rejected":       s.stats.rejected.Load(),
@@ -55,11 +69,15 @@ func (s *server) getStats(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+// createEvent handles POST /events: read the body, check it is a valid v1 event, produce it to
+// Redpanda and wait for the ack, then answer. Every early `return` below is one way to fail.
 func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 	// Read the raw bytes first: they are validated, and then produced to Kafka unchanged,
 	// so the trigger receives exactly what the sender sent.
-	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 1<<20)) // one event is ~200 bytes; 1 MiB is a hard ceiling
+	// `1<<20` is 1 shifted left 20 bits = 1,048,576 bytes (1 MiB). One event is ~200 bytes.
+	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 1<<20))
 	if err != nil {
+		// errors.As checks whether err is (or wraps) a *http.MaxBytesError, and if so stores it in mbe.
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			s.stats.tooLarge.Add(1)
@@ -73,6 +91,7 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 	// No DisallowUnknownFields: schema v1 allows new optional fields without a version bump,
 	// so an old reader must ignore fields it doesn't know.
 	var e Event
+	// `if err := ...; err != nil {` runs the call, then tests its result; err only exists inside the if.
 	if err := json.Unmarshal(body, &e); err != nil {
 		s.stats.rejected.Add(1)
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -87,6 +106,8 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 	if s.kafka != nil {
 		// Key = dataset/event_id: spreads events over partitions, and a replayed event always
 		// lands in the same partition (useful for deduplication later).
+		// `&kgo.Record{...}` builds a struct and takes its address (a pointer to it).
+		// `*e.Dataset` follows the pointer to get the string (Event uses pointers to detect missing fields).
 		rec := &kgo.Record{
 			Topic: s.topic,
 			Key:   []byte(fmt.Sprintf("%s/%d", *e.Dataset, *e.EventID)),
@@ -98,10 +119,14 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 		// Measured: Redpanda paused 8 s -> this request waited ~8 s and then got its ack, while the
 		// sender (5 s HTTP timeout) had already given up. Client timeouts must exceed server ones.
 		ctx, cancel := context.WithTimeout(req.Context(), s.timeout)
+		// `defer` runs cancel() when this function returns, whichever return it is (cleanup, like `finally`).
 		defer cancel()
+		t0 := time.Now()
 		// ProduceSync blocks until Redpanda acknowledges (acks=all) or the record fails.
 		// Only after that do we answer 202: the sender may forget the event once it sees 202.
-		if err := s.kafka.ProduceSync(ctx, rec).FirstErr(); err != nil {
+		err := s.kafka.ProduceSync(ctx, rec).FirstErr()
+		produceSeconds.Observe(time.Since(t0).Seconds()) // metric: how long we waited for Redpanda
+		if err != nil {
 			s.stats.produceFailed.Add(1)
 			// 503 = "not stored, try again later". The sender must NOT treat this as success.
 			// Caveat: on a timeout the record may still have been written (reply lost), so a
@@ -119,16 +144,17 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// report logs the counters once per second until ctx is cancelled.
+// report logs the counters once per second until ctx is cancelled (at shutdown).
 func (s *server) report(ctx context.Context) {
-	t := time.NewTicker(time.Second)
+	t := time.NewTicker(time.Second) // a channel that receives a value every second
 	defer t.Stop()
 	var last int64
-	for {
+	for { // `for` with no condition = loop forever (until a return)
+		// select waits on several channels and runs the case that is ready first.
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): // ctx was cancelled: time to stop
 			return
-		case <-t.C:
+		case <-t.C: // one second passed
 			a := s.stats.accepted.Load()
 			if a != last || s.stats.rejected.Load() > 0 || s.stats.produceFailed.Load() > 0 {
 				log.Printf("accepted=%d (+%d/s) rejected=%d too_large=%d produce_failed=%d",
@@ -139,8 +165,12 @@ func (s *server) report(ctx context.Context) {
 	}
 }
 
+// newKafka creates the Kafka producer client. It doesn't connect yet: franz-go connects lazily,
+// on the first produce (main() pings once at startup to warn early if Redpanda is unreachable).
+// Go functions can return several values: here the client and an error (nil if all went well).
 func newKafka(brokers, topic string, linger, timeout time.Duration) (*kgo.Client, error) {
 	return kgo.NewClient(
+		// `strings.Split(...)...` passes each element of the slice as a separate argument.
 		kgo.SeedBrokers(strings.Split(brokers, ",")...),
 		kgo.DefaultProduceTopic(topic),
 		// Written out even though they are franz-go's defaults, because they are decisions:
@@ -153,7 +183,10 @@ func newKafka(brokers, topic string, linger, timeout time.Duration) (*kgo.Client
 	)
 }
 
+// main parses flags, connects to Redpanda, starts the HTTP server, and on SIGTERM/Ctrl-C shuts
+// everything down in the right order.
 func main() {
+	// flag.String returns a *pointer* to the value, filled in by flag.Parse(); read it with *addr.
 	addr := flag.String("addr", ":8090", "listen address")
 	printEvents := flag.Bool("print", false, "print every accepted event to stdout")
 	brokers := flag.String("brokers", "localhost:19092", `Kafka/Redpanda seed brokers, comma-separated ("" = don't produce, count only)`)
@@ -166,7 +199,7 @@ func main() {
 	if *brokers != "" {
 		cl, err := newKafka(*brokers, *topic, *linger, *timeout)
 		if err != nil {
-			log.Fatalf("kafka client: %v", err)
+			log.Fatalf("kafka client: %v", err) // Fatalf logs, then exits with status 1
 		}
 		s.kafka = cl
 		pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -180,28 +213,34 @@ func main() {
 		log.Printf("count-only mode: not producing to Kafka")
 	}
 
-	mux := http.NewServeMux() // router ==> post to /events goes to createEvent
-	mux.HandleFunc("POST /events", s.createEvent)
+	// The router: maps "METHOD /path" to a handler.
+	// POST /events is wrapped twice by promhttp: the inner wrapper counts responses per status code,
+	// the outer one times them. Wrapping (middleware) adds behaviour without touching createEvent.
+	mux := http.NewServeMux()
+	mux.Handle("POST /events", promhttp.InstrumentHandlerDuration(requestSeconds,
+		promhttp.InstrumentHandlerCounter(requests, http.HandlerFunc(s.createEvent))))
 	mux.HandleFunc("GET /stats", s.getStats)
+	mux.Handle("GET /metrics", promhttp.Handler()) // our metrics + Go runtime ones (goroutines, GC, memory)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second, // a client that never finishes its headers can't hold a goroutine forever
 	}
 
-	// ctx is a flag that gets raised when SIGTERM/Ctrl-C comes; stop tells Go to stop watching for signals
+	// ctx gets cancelled when SIGTERM (docker stop, kubectl delete) or Ctrl-C arrives.
+	// stop un-registers the signal handling.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	go s.report(ctx)
-	go func() {
+	go s.report(ctx) // `go f()` runs f in a new goroutine, concurrently with the rest of main
+	go func() {      // an anonymous function, started as a goroutine and called immediately: func(){...}()
 		log.Printf("ingest listening on %s", *addr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %s", err)
 		}
 	}()
 
-	<-ctx.Done()
+	<-ctx.Done() // block here until a signal arrives (reading from a channel waits for a value)
 	log.Println("shutting down gracefully, press Ctrl+C again to force")
 	stop() // a second Ctrl-C now kills the process immediately
 

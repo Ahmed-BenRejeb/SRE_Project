@@ -1,0 +1,56 @@
+# Step 12. kube-prometheus-stack: Prometheus (stores metrics), Grafana (draws them), the Prometheus
+# Operator (turns ServiceMonitor objects into scrape config), kube-state-metrics (object states:
+# restarts, replicas...) and node-exporter (machine metrics). Installed from the Helm chart, values
+# trimmed for a 16 GB laptop.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 96.11.0          # pinned: a chart upgrade is a deliberate commit, not a surprise
+    helm:
+      releaseName: monitoring        # short resource names: monitoring-grafana, ...
+      valuesObject:
+        alertmanager:
+          enabled: false             # no alert routing yet (T13 adds SLO burn-rate alerts)
+        # k3s runs these inside its single server process, not as separate pods to scrape
+        kubeEtcd: {enabled: false}
+        kubeControllerManager: {enabled: false}
+        kubeScheduler: {enabled: false}
+        kubeProxy: {enabled: false}
+        grafana:
+          service: {type: NodePort, nodePort: 30300}   # http://<node-ip>:30300
+          sidecar:
+            dashboards:
+              searchNamespace: ALL   # load dashboard ConfigMaps (label grafana_dashboard=1) from any namespace
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+        prometheus:
+          service: {type: NodePort, nodePort: 30900}   # default 30090 would clash with ingest
+          prometheusSpec:
+            retention: 2d
+            scrapeInterval: 15s
+            # By default Prometheus only picks up ServiceMonitors made by this Helm release.
+            # false = pick up every ServiceMonitor in the cluster (ours live in deploy/observability).
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            resources:
+              requests: {cpu: 200m, memory: 400Mi}
+              limits: {memory: 1Gi}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      # The chart's CRDs are too big for client-side apply (it stores a copy of the whole object in
+      # an annotation, limit 256 KB). Server-side apply doesn't.
+      - ServerSideApply=true

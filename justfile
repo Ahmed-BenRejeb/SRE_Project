@@ -53,21 +53,25 @@ lab-containers:
 images:
     docker compose --profile tools build
 
-# Build ingest + trigger images, push them to the local registry with an immutable tag (the git
-# commit, plus -dirty if the code has uncommitted changes), and write that tag into
-# deploy/tier0/kustomization.yaml. Commit + push that file and ArgoCD rolls the pods (step 11).
-push:
+# Build images, push them to the local registry with an immutable tag (the git commit, plus -dirty
+# if that service's code has uncommitted changes), and write the tag into
+# deploy/tier0/kustomization.yaml. Commit + push that file and ArgoCD rolls the pods.
+#   just push                 both services
+#   just push trigger         only the trigger (ingest keeps its current tag)
+push *svcs="ingest trigger":
     #!/usr/bin/env bash
     set -euo pipefail
-    tag=$(git rev-parse --short HEAD)
-    git diff --quiet HEAD -- ingest trigger || tag="$tag-dirty"
-    docker compose build ingest trigger
-    for svc in ingest trigger; do
+    for svc in {{svcs}}; do
+        tag=$(git rev-parse --short HEAD)
+        git diff --quiet HEAD -- $svc || tag="$tag-dirty"
+        docker compose build $svc
         docker tag tier0-$svc 127.0.0.1:5005/tier0-$svc:$tag
         docker push -q 127.0.0.1:5005/tier0-$svc:$tag
+        # the newTag line two lines below "name: tier0-<svc>" (name, newName, newTag)
+        sed -i "/name: tier0-$svc\$/{n;n;s/newTag: .*/newTag: $tag/}" deploy/tier0/kustomization.yaml
+        echo "pushed tier0-$svc:$tag"
     done
-    sed -i "s/newTag: .*/newTag: $tag/" deploy/tier0/kustomization.yaml
-    echo "pushed tag $tag; now: git commit deploy/tier0/kustomization.yaml && git push"
+    echo "now: git commit deploy/tier0/kustomization.yaml && git push"
 
 # Lab against the k3d cluster: ingest/trigger/Redpanda are pods; Start/Stop scale them, kill -9 deletes the pod
 lab-k8s:
