@@ -141,25 +141,32 @@ def fetch_json(url: str):
         return None
 
 
-def reconcile(copies: np.ndarray, seen: np.ndarray, start: int) -> dict:
-    """Compare the two books over one window of event_ids. Pure numpy, no I/O."""
-    in_kafka = copies > 0
-    missing = ~in_kafka                        # expected, but never reached Kafka
-    not_counted = in_kafka & ~seen             # in Kafka, but not in the histogram
-    sample = lambda mask: (np.flatnonzero(mask)[:10] + start).tolist()   # first few ids, for debugging
-    return {
-        "expected": int(len(copies)),
-        "in_kafka": int(in_kafka.sum()),
-        "lost_before_kafka": int(missing.sum()),
-        "duplicated_ids_in_kafka": int((copies > 1).sum()),
-        "extra_copies_in_kafka": int(np.maximum(copies.astype(np.int64) - 1, 0).sum()),
-        "counted_by_trigger": int(seen.sum()),
-        "in_kafka_not_counted": int(not_counted.sum()),
-        "counted_not_in_ledger": int((seen & ~in_kafka).sum()),   # only if the ledger lags behind the trigger
-        "lost_end_to_end": int((~seen).sum()),
-        "sample_lost_before_kafka": sample(missing),
-        "sample_in_kafka_not_counted": sample(not_counted),
-    }
+def reconcile(copies: np.ndarray, seen: np.ndarray, start: int, chunk: int = 4_000_000) -> dict:
+    """Compare the two books over one window of event_ids. Pure numpy, no I/O.
+
+    Works in chunks of 4M ids so memory stays small: every comparison makes a temporary array of
+    one byte per id, and doing all 61.5M at once (plus an int64 copy, 8 bytes per id) got the
+    ledger OOM-killed at its 512 Mi limit. Measured, then fixed: see incidents/."""
+    r = dict(expected=int(len(copies)), in_kafka=0, lost_before_kafka=0, duplicated_ids_in_kafka=0,
+             extra_copies_in_kafka=0, counted_by_trigger=0, in_kafka_not_counted=0,
+             counted_not_in_ledger=0, lost_end_to_end=0, sample_lost_before_kafka=[], sample_in_kafka_not_counted=[])
+    for a in range(0, len(copies), chunk):
+        c, sn = copies[a:a + chunk], seen[a:a + chunk]
+        in_kafka = c > 0
+        n_in = int(np.count_nonzero(in_kafka))
+        r["in_kafka"] += n_in
+        r["lost_before_kafka"] += len(c) - n_in
+        r["duplicated_ids_in_kafka"] += int(np.count_nonzero(c > 1))
+        r["extra_copies_in_kafka"] += int(c.sum(dtype=np.int64)) - n_in      # total copies - ids present
+        r["counted_by_trigger"] += int(np.count_nonzero(sn))
+        not_counted = in_kafka & ~sn
+        r["in_kafka_not_counted"] += int(np.count_nonzero(not_counted))
+        r["counted_not_in_ledger"] += int(np.count_nonzero(sn & ~in_kafka))  # only if the ledger lags the trigger
+        r["lost_end_to_end"] += len(sn) - int(np.count_nonzero(sn))
+        for key, mask in (("sample_lost_before_kafka", ~in_kafka), ("sample_in_kafka_not_counted", not_counted)):
+            if len(r[key]) < 10:                                            # first few ids, for debugging
+                r[key] += (np.flatnonzero(mask)[:10 - len(r[key])] + start + a).tolist()
+    return r
 
 
 def serve(args):
@@ -229,7 +236,10 @@ def serve(args):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass                           # the client hung up first (a probe or curl timing out): harmless
 
         def do_GET(self):
             u = urlsplit(self.path)

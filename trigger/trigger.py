@@ -245,7 +245,10 @@ def main():
             self.send_header("Access-Control-Allow-Origin", "*")   # the lab page fetches /histogram
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass                           # the client hung up first (a probe or curl timing out): harmless
 
         def do_GET(self):
             if self.path == "/stats":

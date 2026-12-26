@@ -30,6 +30,7 @@ spec:
           readinessProbe:
             httpGet: {path: /stats, port: http}
             periodSeconds: 5
+            timeoutSeconds: 3    # default 1 s: too short while a big numpy reconciliation holds the GIL
           resources:
             requests: {cpu: 100m, memory: 192Mi}
             limits: {memory: 512Mi}
