@@ -10,7 +10,7 @@ resources:
 images:
   - name: tier0-ingest
     newName: ctlptl-registry:5000/tier0-ingest
-    newTag: ef2d6de
+    newTag: 905d479
   - name: tier0-trigger
     newName: ctlptl-registry:5000/tier0-trigger
-    newTag: f5d6b2e
+    newTag: 9714ba8
