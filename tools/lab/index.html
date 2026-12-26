@@ -1226,13 +1226,15 @@ async function renderCode(el, keys, sel, pinned) {
   el.style.display = 'block';
 }
 (() => {
-  const pop = $('code-pop'); let cur = null, hideT = null;
+  // looked up on use, not at load: the popup <div> sits after this <script> in the page
+  const P = () => $('code-pop'); let cur = null, hideT = null;
   function place(e) {
-    const r = pop.getBoundingClientRect(), x = Math.min(e.clientX + 16, innerWidth - r.width - 10), y = e.clientY + 18 + r.height > innerHeight ? Math.max(8, e.clientY - r.height - 12) : e.clientY + 18;
+    const pop = P(), r = pop.getBoundingClientRect(), x = Math.min(e.clientX + 16, innerWidth - r.width - 10), y = e.clientY + 18 + r.height > innerHeight ? Math.max(8, e.clientY - r.height - 12) : e.clientY + 18;
     pop.style.left = x + 'px'; pop.style.top = y + 'px';
   }
   document.addEventListener('mouseover', e => {
     if (e.target.closest('#code-pop')) { clearTimeout(hideT); return; }
+    const pop = P();
     const t = e.target.closest('[data-code]');
     if (!t) { if (cur) hideT = setTimeout(() => { pop.style.display = 'none'; cur = null; }, 250); return; }
     clearTimeout(hideT);
@@ -1240,7 +1242,7 @@ async function renderCode(el, keys, sel, pinned) {
   });
   document.addEventListener('click', e => {           // click a [data-code] thing: pin it under the slides
     const t = e.target.closest('[data-code]'); if (!t || e.target.closest('#k8s-nodes')) return;
-    pop.style.display = 'none'; cur = null;
+    P().style.display = 'none'; cur = null;
     renderCode($('code-pin'), t.dataset.code.split(','), null, true);
     if (t.closest('#sl-code')) { document.querySelectorAll('#sl-code button').forEach(b => b.classList.toggle('on', b === t)); }
     else $('code-pin').scrollIntoView({behavior: 'smooth', block: 'nearest'});
