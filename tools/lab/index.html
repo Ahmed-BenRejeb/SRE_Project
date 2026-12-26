@@ -146,6 +146,9 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 #k8s-ev td { font-size: 12px; text-align: left; vertical-align: top; padding: 3px 6px; }
 #k8s-ev td.m { font-family: var(--mono); font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.slide-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.slide-tabs button { padding: 4px 10px; font-size: 12px; }
+.slide-tabs button.on { background: var(--text); color: var(--surface); border-color: var(--text); }
 .slide-nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .slide-dots button { width: 10px; height: 10px; padding: 0; border-radius: 50%; margin: 0 3px; background: var(--border); border: none; }
 .slide-dots button.on { background: var(--kafka); }
@@ -336,10 +339,11 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       </ol>
     </div>
   </section>
-  <!-- ===== Kafka slides ===== -->
+  <!-- ===== slides: Kafka basics + one deck per step (8, 9, 10-11) ===== -->
   <section class="card" id="slides-card">
     <div class="card-head">
-      <h2 style="margin:0">Kafka in 7 slides</h2>
+      <h2 style="margin:0" id="sl-h2">Kafka in 7 slides</h2>
+      <div class="slide-tabs" id="sl-tabs"></div>
       <div class="slide-nav"><button id="sl-prev">← prev</button><span class="slide-dots" id="sl-dots"></span><button id="sl-next">next →</button><span class="hint" style="margin:0">or ← → keys</span></div>
       <div class="zoombar" data-zoom="zw-slides"></div>
     </div>
@@ -1127,7 +1131,7 @@ function renderTopic(s) {
   });
 }
 
-/* ===== Kafka in 7 slides: small canvas animations ===== */
+/* ===== Slides: small canvas animations (Kafka basics, then one deck per step) ===== */
 (() => {
   const cv = $('sl-canvas'), ctx = cv.getContext('2d'), W = 1200, H = 340;
   let cur = 0, st = {}, t0 = performance.now(), visible = true;
@@ -1144,7 +1148,7 @@ function renderTopic(s) {
   const kp = v => soft('--kafka', v);
   const lerp = (a, b, f) => a + (b - a) * Math.max(0, Math.min(1, f));
 
-  const slides = [
+  const kafkaSlides = [
     { title: '1 · A topic partition is a log',
       text: ['An <b>append-only log</b>: new messages go at the end and existing ones are never changed or removed by reading.',
              'Every message gets an <b>offset</b>, its position: 0, 1, 2… Offsets only grow.',
@@ -1338,6 +1342,457 @@ function renderTopic(s) {
         const f = (t % 2) / 2; rr(lerp(200, 478, f) - 6, 168, 12, 12, 6, C('--sim'), null);
       } },
   ];
+
+  /* ---------- shared helpers for the step decks ---------- */
+  const hsh = i => ((Math.imul(i + 1, 2654435761) >>> 0) % 1000) / 1000;      // deterministic "random" in [0,1)
+  const NB = 30;
+  const binOf = i => { const r = hsh(i * 7 + 3);                               // a fake mass spectrum with peaks
+    if (r < 0.26) return 8; if (r < 0.31) return 9; if (r < 0.37) return 14; if (r < 0.58) return 25;
+    return Math.min(NB - 1, Math.floor((hsh(i * 13 + 5) + hsh(i * 17 + 11)) / 2 * NB)); };
+  const SHAPE = (() => { const c = new Array(NB).fill(0); for (let i = 0; i < 3000; i++) c[binOf(i)]++; return c; })();
+  const dot = (x, y, r, col) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = col; ctx.fill(); };
+  const box = (x, y, w, h, label, cv, sub, a = 16) => { rr(x, y, w, h, 12, soft(cv, a), C(cv)); tx(label, x + w / 2, y + (sub ? h / 2 - 4 : h / 2 + 5), C('--text'), 13, 800); if (sub) tx(sub, x + w / 2, y + h / 2 + 16, C('--text-2'), 11, 500); };
+  function hist(x, y, counts, bw, hmax, col, labels = true) {
+    const mx = Math.max(4, ...counts);
+    ctx.strokeStyle = C('--edge'); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x - 4, y); ctx.lineTo(x + NB * bw + 4, y); ctx.stroke();
+    counts.forEach((v, b) => { const h = v / mx * hmax; if (h > 0) rr(x + b * bw, y - h, bw - 2, h, 2, soft(col, 70), null); });
+    if (labels) [['J/ψ', 8], ['Υ', 14], ['Z', 25]].forEach(([n, b]) => tx(n, x + b * bw + bw / 2, y + 16, C('--text-2'), 11, 700));
+  }
+  const status = (msg, col) => tx(msg, 600, 326, C(col || '--text-2'), 13, 700);
+  function pod(x, y, name, state, cv, extra) {
+    rr(x, y, 170, 46, 8, C('--surface'), C('--border'), 1); rr(x, y, 6, 46, 3, C(cv), null);
+    tx(name, x + 14, y + 19, C('--text'), 12, 700, 'left'); tx(state + (extra ? ' · ' + extra : ''), x + 14, y + 36, C('--text-2'), 11, 500, 'left');
+  }
+
+  /* ---------- deck: step 8, the trigger ---------- */
+  const step8 = [
+    { title: '1 · What the trigger does, one event at a time',
+      text: ['The trigger is a small program that <b>reads every event</b> from the topic <code>raw-events</code>, in order, like reading lines of a book.',
+             'For each event it asks two questions: does it have <b>exactly 2 muons</b>? Do they have <b>opposite charges</b> (one +, one −)? About 4 in 10 events pass.',
+             'For the ones that pass, it computes the <b>invariant mass</b> of the pair (the same formula as your step 1 plot) and adds 1 to the matching <b>bin</b> of a histogram.',
+             'The histogram lives in the program\'s memory (RAM). Peaks appear where real particles decayed into two muons: J/ψ, Υ, Z. Grey dots = events that didn\'t pass.'],
+      draw(t) {
+        const T = t % 30;
+        rr(20, 60, 250, 220, 12, soft('--kafka', 8), C('--kafka')); tx('Redpanda · topic raw-events', 145, 86, C('--text'), 12, 800);
+        for (let p = 0; p < 3; p++) { tx(`partition ${p}`, 145, 116 + p * 56, C('--text-2'), 10, 600); for (let i = 0; i < 7; i++) rr(45 + i * 29, 122 + p * 56, 25, 24, 4, kp(25), null); }
+        box(400, 90, 260, 160, '', '--trigger'); tx('trigger', 530, 118, C('--text'), 15, 800);
+        tx('exactly 2 muons?', 530, 154, C('--text-2'), 12, 600); tx('one + and one − ?', 530, 176, C('--text-2'), 12, 600); tx('yes → compute the mass', 530, 212, C('--trigger'), 12, 800);
+        arrow(272, 170, 398, 170); arrow(662, 170, 742, 170, C('--trigger'));
+        const hx = 760, hy = 270, bw = 14, period = 0.3, n = Math.floor(T / period), counts = new Array(NB).fill(0); let rej = 0, ok = 0;
+        for (let i = 0; i <= n; i++) {
+          const age = T - i * period, sel = hsh(i) < 0.4, b = binOf(i);
+          if (age > 1.6) { if (sel) { counts[b]++; ok++; } else rej++; continue; }
+          let x, y;
+          if (age < 0.6) { x = lerp(270, 400, age / 0.6); y = 170; } else if (age < 1.0) { x = lerp(400, 660, (age - 0.6) / 0.4); y = 170; }
+          else { const f = (age - 1.0) / 0.6; if (sel) { x = lerp(660, hx + b * bw + 6, f); y = lerp(170, hy - 8, f); } else { x = 560; y = lerp(250, 305, f); } }
+          dot(x, y, 6, age > 1.0 && !sel ? C('--text-3') : C('--sim'));
+        }
+        hist(hx, hy, counts, bw, 170, '--trigger');
+        tx('histogram (in RAM): pairs per mass bin', hx + 210, 70, C('--text'), 12, 800); tx('mass →', hx + 400, hy + 16, C('--text-3'), 11, 600);
+        status(`${ok} pairs added to the histogram · ${rej} events skipped (not 2 opposite-charge muons)`);
+      } },
+    { title: '2 · Reading means keeping a bookmark (an offset) per partition',
+      text: ['Kafka does <b>not</b> delete a message when you read it. So the reader must remember where it is: the <b>offset</b> of the next message to read, one per partition. Think of a bookmark in each of 3 books.',
+             'The ▲ markers move as the trigger reads. Each partition goes at its own pace.',
+             'Every 5 seconds the trigger writes a <b>checkpoint</b>: one file holding the bookmarks <i>and</i> the histogram, as they were at that moment (box on the right).',
+             'If the program stops, everything in RAM is gone. The checkpoint file is what it restarts from.'],
+      draw(t) {
+        const T = t % 26, sp = [2.0, 1.6, 2.4], cw = 30, x0 = 110, N = 22;
+        const pos = sp.map(v => Math.min(N, Math.floor(T * v)));
+        for (let p = 0; p < 3; p++) {
+          const y = 48 + p * 80; tx(`partition ${p}`, 95, y + 22, C('--text'), 12, 700, 'right');
+          cells(x0, y, 0, N, cw, 34, o => o < pos[p] ? soft('--kafka', 10) : kp(35));
+          const px = x0 + pos[p] * cw; tri(px, y + 38, C('--trigger')); tx(`bookmark: next offset ${pos[p]}`, px + 10, y + 56, C('--trigger'), 11, 700, 'left');
+        }
+        const last = Math.floor(T / 5) * 5, ck = sp.map(v => Math.min(N, Math.floor(last * v))), flash = T - last < 0.5 && last > 0;
+        rr(820, 60, 350, 200, 12, flash ? soft('--warn', 30) : C('--surface-2'), flash ? C('--warn') : C('--border'), flash ? 3 : 1.5);
+        tx('checkpoint file (written every 5 s)', 995, 88, C('--text'), 13, 800);
+        ck.forEach((v, p) => tx(`partition ${p}: continue from offset ${v}`, 850, 122 + p * 24, C('--text-2'), 12, 600, 'left'));
+        tx(`histogram: ${ck.reduce((a, b) => a + b, 0)} events counted`, 850, 200, C('--text-2'), 12, 600, 'left');
+        tx(last ? `saved at second ${last}` : 'not saved yet', 850, 236, flash ? C('--warn') : C('--text-3'), 12, 700, 'left');
+        status(`in RAM right now: ${pos.reduce((a, b) => a + b, 0)} events read · in the file: ${ck.reduce((a, b) => a + b, 0)} (the file is always a little behind)`);
+      } },
+    { title: '3 · The crash problem: two things must be saved together',
+      controls: [{key: 'mode', options: [['both', 'save both together (ours)'], ['offset', 'save only the bookmark'], ['histo', 'histogram newer than bookmark']]}],
+      text: ['The trigger has <b>two</b> things that must agree: <b>what it counted</b> (histogram) and <b>where it is</b> (bookmark). Watch what a crash does in each design. Each cell is one event; green = counted once.',
+             '<b>Only the bookmark saved:</b> after the crash the histogram is empty, but the bookmark says "continue at 30". Events 0–29 are never counted: <b style="color:var(--crit)">missing</b> (red).',
+             '<b>Histogram saved later than the bookmark:</b> the histogram already contains events up to 30, but reading restarts at 18. Events 18–29 are counted <b style="color:var(--warn)">twice</b> (amber).',
+             '<b>Both in one file, saved at the same instant (our design):</b> the restart goes back to event 18 with a histogram that also stops at 18. Re-reading 18–29 is then correct: every event counted <b>exactly once</b>.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 13, rate = 6, crashAt = 5, restartAt = 6.5, N = 40, cw = 26, x0 = 70, y = 120;
+        const st = {both: [18, 18], offset: [30, 0], histo: [18, 30]}[s.mode];   // [bookmark, histogram covers up to]
+        const counts = new Array(N).fill(0); let ptr = 0;
+        if (T < crashAt) { ptr = Math.min(30, Math.floor(T * rate)); for (let i = 0; i < ptr; i++) counts[i] = 1; }
+        else { for (let i = 0; i < st[1]; i++) counts[i] = 1; ptr = st[0];
+          if (T >= restartAt) { const re = Math.floor((T - restartAt) * rate); for (let i = st[0]; i < Math.min(N, st[0] + re); i++) counts[i]++; ptr = Math.min(N, st[0] + re); } }
+        for (let i = 0; i < N; i++) {
+          const c = counts[i], missing = c === 0 && T >= restartAt && i < ptr;
+          rr(x0 + i * cw, y, cw - 4, 40, 5, c === 2 ? soft('--warn', 60) : c === 1 ? soft('--good', 35) : missing ? soft('--crit', 30) : C('--grid'), missing ? C('--crit') : null, 1.5);
+          tx(String(i), x0 + i * cw + (cw - 4) / 2, y + 25, C('--text'), 10, 600);
+        }
+        tri(x0 + ptr * cw, y + 46, C('--trigger')); tx('reading here', x0 + ptr * cw, y + 72, C('--trigger'), 11, 700);
+        if (s.mode !== 'offset' || T >= crashAt) { const sx = x0 + 18 * cw - 2; ctx.setLineDash([4, 4]); ctx.strokeStyle = C('--warn'); ctx.beginPath(); ctx.moveTo(sx, y - 30); ctx.lineTo(sx, y + 48); ctx.stroke(); ctx.setLineDash([]); tx('last checkpoint (t = 3 s)', sx, y - 36, C('--warn'), 11, 700); }
+        rr(70, 230, 520, 60, 10, C('--surface-2'), C('--border'), 1);
+        tx(`saved on disk → bookmark: ${st[0]} · histogram covers events 0–${st[1] ? st[1] - 1 : '(none)'}`, 330, 265, C('--text'), 12, 700);
+        if (T >= crashAt && T < restartAt) { tx('💥 CRASH: everything in RAM is gone', 900, 265, C('--crit'), 16, 800); }
+        const res = {both: ['✓ every event counted exactly once', '--good'], offset: ['✗ events 0–29 are missing from the histogram', '--crit'], histo: ['✗ events 18–29 are counted twice', '--crit']}[s.mode];
+        if (T < crashAt) status('processing events… a checkpoint was taken at event 18');
+        else if (T < restartAt) status('the program died. On restart it can only use what was saved on disk.', '--crit');
+        else if (ptr < N) status(`restarted from the saved state: continue reading at event ${st[0]}`);
+        else status(res[0], res[1]);
+      } },
+    { title: '4 · Saving safely: write a temporary file, then rename it',
+      controls: [{key: 'mode', options: [['ok', 'no crash'], ['crash', 'crash while saving'], ['naive', 'overwrite in place + crash']]}],
+      text: ['Saving a 7.7 MB file takes time. If the program crashes <b>in the middle</b> of writing, what\'s left on disk?',
+             'Our way: write the new version into <code>checkpoint.tmp</code>, call <b>fsync</b> (force the bytes onto the disk, not just into the OS cache), then <b>rename</b> it over <code>checkpoint.npz</code>.',
+             'A rename is <b>atomic</b> on Linux: a reader sees the old complete file or the new complete file, never half of each. A crash mid-write only leaves a broken .tmp, which is ignored.',
+             '<b>Naive way:</b> write straight into checkpoint.npz. A crash mid-write leaves a file that is half new, half old: corrupted, and the histogram is lost.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 9, crashAt = 2.2, crashed = s.mode !== 'ok' && T >= crashAt;
+        const fileBox = (x, label, ver, fill, col, prog, note) => {
+          rr(x, 70, 360, 170, 12, fill, col, 2); tx(label, x + 180, 100, C('--text'), 14, 800); tx(ver, x + 180, 130, C('--text-2'), 12, 600);
+          if (prog !== null) { rr(x + 30, 150, 300, 22, 6, C('--grid'), null); rr(x + 30, 150, 300 * prog, 22, 6, crashed ? soft('--crit', 60) : soft('--sim', 60), null); tx(`${Math.round(prog * 100)}% written`, x + 180, 166, C('--text'), 11, 700); }
+          if (note) tx(note[0], x + 180, 212, C(note[1]), 13, 800);
+        };
+        if (s.mode === 'naive') {
+          const prog = Math.min(crashed ? crashAt / 4 : 1, T / 4);
+          fileBox(100, 'checkpoint.npz', 'old version being overwritten', crashed ? soft('--crit', 12) : C('--surface-2'), crashed ? C('--crit') : C('--border'), prog, crashed ? ['✗ half new, half old: CORRUPTED', '--crit'] : null);
+          status(crashed ? 'restart: the file can\'t be read. Histogram and bookmarks are lost.' : 'writing the new state directly into the only copy…', crashed ? '--crit' : null);
+        } else {
+          const renamed = s.mode === 'ok' && T >= 4.6, prog = Math.min(crashed ? crashAt / 4 : 1, T / 4);
+          fileBox(100, 'checkpoint.npz', renamed ? 'version 2 (complete)' : 'version 1 (complete)', soft('--good', renamed ? 25 : 12), C('--good'), null,
+                  crashed ? ['✓ still the old complete version', '--good'] : renamed ? ['✓ replaced in one step by rename', '--good'] : null);
+          if (!renamed) fileBox(700, 'checkpoint.tmp', 'version 2 (being written)', crashed ? soft('--crit', 12) : C('--surface-2'), crashed ? C('--crit') : C('--border'), prog,
+                                crashed ? ['broken, ignored on restart', '--crit'] : T >= 4 ? ['fsync ✓ bytes are on disk', '--sim'] : null);
+          if (!renamed && !crashed && T >= 4.2) { const f = Math.min(1, (T - 4.2) / 0.4); arrow(700, 260, lerp(700, 470, f), 260, C('--sim')); tx('rename', 585, 285, C('--sim'), 12, 800); }
+          status(crashed ? 'restart loads version 1: a few seconds older, but complete and consistent' : renamed ? 'done: anyone opening checkpoint.npz gets the full version 2' : T >= 4 ? 'fsync, then rename (atomic)' : 'writing version 2 into a separate file…', crashed ? '--good' : null);
+        }
+        if (crashed) tx('💥 crash', 600, 50, C('--crit'), 15, 800);
+      } },
+    { title: '5 · Duplicates: the trigger remembers which events it already counted',
+      text: ['The same event can arrive <b>twice</b>: you re-run the sim from event 0, or a sender retries after a timeout. Counting it twice would distort the histogram.',
+             'Every event has an <code>event_id</code> (its row number in the ROOT file, decided in step 2). The trigger keeps a <b>"seen" list</b>: one yes/no box per possible id, 61.5 million boxes (61 MB).',
+             'New id → mark it seen and count it. Already seen → count it as a <b>duplicate</b> and skip it (it bounces up here).',
+             'The seen list is saved in the <b>same checkpoint</b> as the histogram, so after a restart it still agrees with what was counted.'],
+      draw(t) {
+        const seq = [0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 8, 9, 10, 7, 11, 12, 13], per = 0.75, T = t % (seq.length * per + 3), n = Math.min(seq.length - 1, Math.floor(T / per));
+        const seen = new Set(); let dups = 0, evs = 0;
+        box(460, 110, 260, 90, '', '--trigger'); tx('seen[event_id] ?', 590, 150, C('--text'), 14, 800); tx('no → count it · yes → skip', 590, 176, C('--text-2'), 12, 600);
+        tx('incoming events (a replay sends 4, 5, 6 again)', 230, 90, C('--text-2'), 12, 600);
+        for (let i = 0; i <= n; i++) {
+          const id = seq[i], dup = seen.has(id), age = T - i * per;
+          if (age >= 0.7) { if (dup) dups++; else { seen.add(id); evs++; } continue; }
+          let x = lerp(60, 590, age / 0.45), y = 155;
+          if (age > 0.45) { const f = (age - 0.45) / 0.25; if (dup) { x = 590; y = lerp(155, 60, f); } else { x = lerp(590, 900, f); y = lerp(155, 270, f); } }
+          rr(x - 16, y - 14, 32, 28, 6, soft(dup && age > 0.45 ? '--crit' : '--sim', 60), null); tx(String(id), x, y + 5, C('--text'), 12, 800);
+          if (age > 0.45 && !dup) seen.add(id);   // passed the check: its box lights up
+          if (age > 0.45 && dup) tx('duplicate: skipped', 680, 70, C('--crit'), 12, 800, 'left');
+        }
+        tx('seen list (one box per event_id)', 300, 248, C('--text-2'), 12, 600);
+        for (let k = 0; k < 16; k++) { const on = seen.has(k); rr(60 + k * 30, 260, 26, 30, 4, on ? soft('--trigger', 60) : C('--grid'), null); tx(String(k), 73 + k * 30, 280, C('--text'), 10, 600); }
+        rr(860, 230, 300, 64, 10, C('--surface-2'), C('--border'), 1); tx(`counted: ${evs} · duplicates skipped: ${dups}`, 1010, 268, C('--text'), 13, 800);
+        status('');
+      } },
+    { title: '6 · Stopping the trigger: polite stop vs kill -9 (the 45-second wait)',
+      controls: [{key: 'mode', options: [['term', 'polite stop (SIGTERM)'], ['kill', 'kill -9 (crash)']]}],
+      text: ['Redpanda has a <b>group coordinator</b> that tracks who is in the group "trigger" and which partitions each member reads. Members send a small <b>heartbeat</b> ("I\'m alive") every few seconds.',
+             '<b>Polite stop</b> (SIGTERM, Ctrl-C, docker stop): the trigger saves a checkpoint and sends <b>LeaveGroup</b>. The coordinator hands the partitions to the new trigger <b>immediately</b>.',
+             '<b>kill -9</b>: the program dies without saying goodbye. The coordinator can\'t tell "dead" from "slow", so it waits until no heartbeat has arrived for <b>45 s</b> (the session timeout). Only then does the new trigger get the partitions. You measured ~44 s.',
+             'Either way no event is lost or double-counted: the checkpoint takes care of that. The difference is only how long reading pauses.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 13, stopAt = 3, bStart = 4, kill = s.mode === 'kill', handAt = kill ? 10 : 4.6, aAlive = T < stopAt + (kill ? 0 : 0.6);
+        box(440, 30, 320, 80, 'group coordinator (in Redpanda)', '--kafka', T >= handAt ? 'partitions 0,1,2 → trigger (new)' : 'partitions 0,1,2 → trigger (old)');
+        rr(120, 210, 230, 80, 12, aAlive ? soft('--trigger') : C('--surface-2'), aAlive ? C('--trigger') : C('--border'), 2);
+        tx('trigger (old)', 235, 240, aAlive ? C('--text') : C('--text-3'), 13, 800); tx(aAlive ? 'reading' : kill ? '✗ killed, no goodbye' : 'stopped cleanly', 235, 264, aAlive ? C('--text-2') : kill ? C('--crit') : C('--text-3'), 12, 700);
+        if (T >= bStart) { const on = T >= handAt; rr(850, 210, 230, 80, 12, on ? soft('--trigger') : C('--surface-2'), C('--trigger'), 2); tx('trigger (new)', 965, 240, C('--text'), 13, 800); tx(on ? 'has the partitions: reading' : 'joined, waiting for partitions…', 965, 264, on ? C('--good') : C('--warn'), 12, 700); }
+        for (let k = 0; k < 20; k++) { const ht = k * 0.8, age = T - ht; if (ht < stopAt && age >= 0 && age < 0.7) dot(lerp(260, 520, age / 0.7), lerp(208, 112, age / 0.7), 6, C('--trigger')); }
+        tx('♥ heartbeats', 340, 160, C('--trigger'), 11, 700);
+        if (!kill && T >= stopAt && T < stopAt + 0.6) { const f = (T - stopAt) / 0.6; rr(lerp(260, 520, f) - 45, lerp(200, 112, f) - 12, 90, 22, 6, C('--good'), null); tx('LeaveGroup', lerp(260, 520, f), lerp(200, 112, f) + 3, '#fff', 11, 800); }
+        if (kill && T >= stopAt && T < handAt) { const left = Math.max(0, Math.ceil(45 * (1 - (T - stopAt) / (handAt - stopAt)))); tx(`no heartbeat… session timeout in ${left} s`, 600, 160, C('--warn'), 15, 800); }
+        if (T >= handAt) status(kill ? 'rebalance after the 45 s timeout: the new trigger reads again (it waited ~45 s)' : 'rebalance right away: the new trigger reads again after about 1 s', kill ? '--warn' : '--good');
+        else status(T < stopAt ? 'the old trigger is reading and sending heartbeats' : kill ? 'the coordinator still thinks the old trigger owns the partitions' : 'saving the final checkpoint and saying goodbye');
+      } },
+    { title: '7 · The proof: the live histogram equals the offline one, bin for bin',
+      text: ['Step 1 read the ROOT file directly and drew the spectrum ("offline"). Step 8 builds it from Kafka, one event at a time ("live"). They must be <b>identical</b>.',
+             '<code>compare.py</code> reads the trigger\'s checkpoint, finds exactly which event_ids it contains (the seen list), recomputes the offline histogram over those same events, and subtracts, bin by bin.',
+             'Result in every test, including after kill -9: <b>0 of 2,999 bins differ</b>. Same numbers, same formula, same float precision, same bins.',
+             'One honest footnote: the event message has no muon mass, so the trigger uses the standard value. Against the file\'s own stored masses, about 1 pair in 300,000 lands in the neighbouring bin.'],
+      draw(t) {
+        const T = t % 12, f = Math.min(1, T / 6), live = SHAPE.map(v => Math.floor(v * f)), diff = SHAPE.filter((v, b) => v !== live[b]).length;
+        hist(80, 250, SHAPE, 14, 170, '--file'); tx('offline (step 1: straight from the ROOT file)', 290, 50, C('--text'), 13, 800);
+        hist(720, 250, live, 14, 170 * Math.max(...live) / Math.max(...SHAPE) || 0, '--trigger'); tx('live (step 8: through Kafka + trigger)', 930, 50, C('--text'), 13, 800);
+        tx('−', 600, 170, C('--text-2'), 30, 800);
+        status(diff ? `still filling… ${diff} of 30 bins differ` : '✓ MATCH: 0 bins differ (real run: 0 of 2,999)', diff ? null : '--good');
+      } },
+  ];
+
+  /* ---------- deck: step 9, containers ---------- */
+  const step9 = [
+    { title: '1 · Image vs container',
+      text: ['An <b>image</b> is a packaged, read-only recipe: an operating system base, Python, the libraries, and our code, stacked in <b>layers</b>. <code>tier0-trigger</code> is an image.',
+             'A <b>container</b> is that image <b>running</b>: a normal Linux process, but with its own view of files, network and process numbers. Our program is process number 1 inside it.',
+             'You can start many containers from one image. Each gets a thin <b>writable layer</b> on top. Anything written there is <b>thrown away</b> when the container is deleted.',
+             'Why bother: the image runs the same on your laptop, on Kubernetes, at CERN. No "works on my machine".'],
+      draw(t) {
+        const T = t % 14, L = [['debian + Python 3.12  (FROM python:3.12-slim)', '--file'], ['numpy, confluent-kafka, matplotlib…  (uv sync)', '--sim'], ['trigger.py, physics.py  (COPY)', '--trigger']];
+        tx('image tier0-trigger (read-only)', 230, 60, C('--text'), 13, 800);
+        L.forEach(([l, c], i) => rr(40, 230 - i * 52, 380, 46, 8, soft(c, 30), C(c), 1.5)); L.forEach(([l], i) => tx(l, 230, 258 - i * 52, C('--text'), 12, 700));
+        [[560, 1], [880, 3]].forEach(([x, at], k) => {
+          if (T < at) return; const a = Math.min(1, (T - at) / 0.6); ctx.globalAlpha = a;
+          arrow(425, 180, x - 8, 180, C('--edge'));
+          rr(x, 50, 280, 250, 14, C('--surface-2'), C('--text-2'), 2); tx(`container ${k + 1}`, x + 140, 76, C('--text'), 13, 800);
+          L.forEach(([, c], i) => rr(x + 20, 240 - i * 30, 240, 26, 5, soft(c, 25), null));
+          ctx.setLineDash([5, 4]); rr(x + 20, 120, 240, 26, 5, null, C('--warn'), 1.5); ctx.setLineDash([]); tx('writable layer (lost on delete)', x + 140, 138, C('--warn'), 11, 700);
+          const pulse = 0.5 + 0.5 * Math.sin(T * 4 + k); rr(x + 20, 86, 240, 26, 13, soft('--trigger', 30 + pulse * 30), null); tx('PID 1: python trigger.py', x + 140, 104, C('--text'), 12, 800);
+          ctx.globalAlpha = 1;
+        });
+        status('one image, two running containers; each has its own writable layer and its own process 1');
+      } },
+    { title: '2 · Layers and the build cache: why order in a Dockerfile matters',
+      controls: [{key: 'mode', options: [['code', 'I edited trigger.py'], ['lock', 'I edited uv.lock (dependencies)']]}],
+      text: ['Each line of a Dockerfile makes one <b>layer</b>. When you rebuild, Docker reuses ("cache hit") every layer whose inputs didn\'t change.',
+             'But once one layer changes, <b>every layer after it</b> is rebuilt too.',
+             'So we copy the slow, rarely-changing part first (the dependency list, then <code>uv sync</code>) and our code last. Editing code rebuilds only the last layers: seconds. Editing dependencies reinstalls packages: minutes.',
+             'Put <code>COPY . .</code> at the top instead, and every tiny code edit would reinstall all the libraries.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 9, lines = ['FROM python:3.12-slim', 'RUN pip install uv', 'COPY pyproject.toml uv.lock ./', 'RUN uv sync --frozen        (slow: downloads packages)', 'COPY *.py ./', 'ENTRYPOINT ["python", "trigger.py"]'];
+        const first = s.mode === 'code' ? 4 : 2, cost = s.mode === 'code' ? [0, 0, 0, 0, 0.4, 0.2] : [0, 0, 0.4, 2.4, 0.4, 0.2];
+        let clock = 0;
+        lines.forEach((l, i) => {
+          const y = 40 + i * 44, rebuild = i >= first, startAt = clock, dur = rebuild ? cost[i] : 0.15; clock += dur;
+          const done = T >= startAt + dur, active = T >= startAt && !done;
+          rr(60, y, 560, 36, 6, C('--surface-2'), C('--border'), 1); tx(l, 76, y + 23, C('--text'), 12, 600, 'left');
+          const col = !done && !active ? C('--grid') : rebuild ? soft('--warn', active ? 30 : 55) : soft('--good', 45);
+          rr(660, y, 300, 36, 6, col, null);
+          tx(!done && !active ? '…' : rebuild ? (active ? 'rebuilding…' : 'rebuilt') : 'cached ✓', 810, y + 23, C('--text'), 12, 700);
+        });
+        tx(`build time ≈ ${s.mode === 'code' ? 'a few seconds' : '1–2 minutes'}`, 1070, 160, C('--text'), 14, 800);
+        status(s.mode === 'code' ? 'only the code layer and the one after it are rebuilt' : 'the dependency layer changed, so everything after it rebuilds, including the slow uv sync');
+      } },
+    { title: '3 · Containers find each other by name (and the advertised-address trap)',
+      controls: [{key: 'mode', options: [['good', 'Redpanda advertises redpanda:9092'], ['bad', 'Redpanda advertises localhost:9092']]}],
+      text: ['Compose puts the containers on a private network with its own <b>DNS</b>: the name <code>redpanda</code> resolves to the Redpanda container\'s IP. Your laptop reaches them through <b>published ports</b> (localhost:8090 → ingest).',
+             'A Kafka client connects in two steps: (1) ask any broker for <b>metadata</b>: "where is the leader of partition 1?" (2) connect to the address in the answer: the <b>advertised address</b>.',
+             'If Redpanda advertises <code>localhost:9092</code>, the trigger connects to <i>its own</i> localhost: itself. Nothing listens there: connection refused.',
+             'So Redpanda advertises <code>redpanda:9092</code> to containers and <code>localhost:19092</code> to your laptop: two listeners, two answers.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 8, bad = s.mode === 'bad';
+        rr(20, 40, 210, 260, 12, C('--surface-2'), C('--border'), 1.5); tx('your laptop', 125, 66, C('--text'), 13, 800); tx('localhost:8090 → ingest', 125, 100, C('--text-2'), 11, 600); tx('localhost:19092 → Redpanda', 125, 120, C('--text-2'), 11, 600);
+        ctx.setLineDash([6, 5]); rr(280, 30, 900, 280, 16, null, C('--edge'), 1.5); ctx.setLineDash([]); tx('compose network (DNS: service name → container IP)', 730, 54, C('--text-2'), 12, 600);
+        box(320, 210, 220, 70, 'ingest', '--ingest'); box(620, 80, 240, 80, 'redpanda', '--kafka', 'listens on :9092'); box(930, 210, 220, 70, 'trigger', '--trigger');
+        if (T > 0.2 && T < 1.4) { const f = (T - 0.2) / 1.2; dot(lerp(1040, 740, f), lerp(210, 162, f), 7, C('--sim')); tx('① "redpanda:9092": metadata please', 900, 180, C('--sim'), 12, 700); }
+        if (T > 1.4 && T < 2.8) { const f = (T - 1.4) / 1.4; rr(lerp(740, 1000, f) - 70, lerp(162, 205, f) - 12, 140, 24, 6, C('--kafka'), null); tx(bad ? 'leader: localhost:9092' : 'leader: redpanda:9092', lerp(740, 1000, f), lerp(162, 205, f) + 4, '#fff', 11, 800); tx('② the answer', 860, 220, C('--kafka'), 12, 700); }
+        if (T > 2.8) {
+          if (!bad) { const f = Math.min(1, (T - 2.8) / 1.2); arrow(1040, 208, lerp(1040, 760, f), lerp(208, 164, f), C('--good')); if (T > 4) status('③ connects to redpanda:9092 → the Redpanda container ✓', '--good'); }
+          else { ctx.strokeStyle = C('--crit'); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(1040, 300, 26, Math.PI * 1.1, Math.PI * 2.9); ctx.stroke(); tx('✗', 1040, 306, C('--crit'), 16, 800); if (T > 3.6) status('③ connects to localhost:9092 = the trigger container itself → connection refused', '--crit'); }
+        }
+        if (T <= 2.8) status('');
+      } },
+    { title: '4 · Where data lives: the container layer vs a volume',
+      controls: [{key: 'mode', options: [['vol', 'checkpoint on a volume (ours)'], ['none', 'checkpoint inside the container']]}],
+      text: ['A container is meant to be <b>disposable</b>: you delete it and start a new one from the image whenever the code changes.',
+             'Files written <b>inside</b> it go to its writable layer and disappear with it. The trigger would restart from zero.',
+             'A <b>volume</b> (here a bind mount: a folder of your laptop, <code>trigger/state/</code>, mounted into the container) lives <b>outside</b>. A new container mounts the same folder and finds the checkpoint.',
+             'Measured: deleted the trigger container, started a new one → "restored checkpoint: 100,000 events". In Kubernetes, the same idea is a <b>PersistentVolumeClaim</b>.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 10, vol = s.mode === 'vol', delAt = 3, newAt = 5;
+        const cont = (x, label, gone, hasFile) => {
+          ctx.globalAlpha = gone ? 0.25 : 1; rr(x, 50, 300, 200, 14, C('--surface-2'), C('--text-2'), 2); tx(label, x + 150, 78, C('--text'), 13, 800);
+          rr(x + 20, 96, 260, 30, 13, soft('--trigger', 35), null); tx('python trigger.py', x + 150, 116, C('--text'), 12, 700);
+          if (hasFile) { rr(x + 60, 150, 180, 40, 8, soft('--warn', 40), C('--warn'), 1.5); tx('checkpoint.npz', x + 150, 175, C('--text'), 12, 700); }
+          ctx.globalAlpha = 1; if (gone) tx('✗ deleted', x + 150, 230, C('--crit'), 15, 800);
+        };
+        cont(60, 'container (old)', T >= delAt, !vol);
+        if (T >= newAt) cont(520, 'container (new, same image)', false, false);
+        if (vol) { rr(400, 270, 400, 50, 10, soft('--good', 25), C('--good'), 2); tx('volume: trigger/state/  →  checkpoint.npz', 600, 300, C('--text'), 12, 800);
+                   ctx.setLineDash([4, 4]); arrow(210, 250, 420, 272, C('--good')); if (T >= newAt) arrow(670, 250, 640, 272, C('--good')); ctx.setLineDash([]); }
+        if (T >= newAt + 0.8) status(vol ? 'new container: "restored checkpoint: 100,000 events" ✓' : 'new container: "no checkpoint: starting from the beginning" ✗', vol ? '--good' : '--crit');
+        else status(T >= delAt ? 'docker compose rm trigger: the container and its writable layer are gone' : 'the trigger is running and saving its checkpoint');
+      } },
+    { title: '5 · Process 1 and stop signals',
+      controls: [{key: 'mode', options: [['exec', 'ENTRYPOINT ["python", "trigger.py"]'], ['shell', 'ENTRYPOINT python trigger.py']]}],
+      text: ['<code>docker stop</code> sends <b>SIGTERM</b> ("please stop") to process 1 in the container, waits 10 s, then sends <b>SIGKILL</b> (instant death, no clean-up).',
+             '<b>Exec form</b> <code>["python", "trigger.py"]</code>: Python itself is process 1. It gets SIGTERM, saves the final checkpoint, leaves the group, exits 0.',
+             '<b>Shell form</b> <code>python trigger.py</code>: Docker starts <code>sh -c "..."</code>, so <b>sh</b> is process 1 and Python is its child. sh doesn\'t pass the signal on. Python never hears it, the 10 s run out, SIGKILL: exit 137, no final checkpoint.',
+             'Same lesson in Kubernetes: the kubelet sends SIGTERM, waits <code>terminationGracePeriodSeconds</code>, then SIGKILL.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 12, sh = s.mode === 'shell', sig = 1.5;
+        box(40, 120, 200, 80, 'docker stop', '--file');
+        rr(330, 40, 820, 260, 14, C('--surface-2'), C('--text-2'), 2); tx('container', 740, 66, C('--text'), 13, 800);
+        const p1 = sh ? 'PID 1: sh -c "python trigger.py"' : 'PID 1: python trigger.py';
+        rr(380, 90, 330, 50, 10, soft(sh ? '--file' : '--trigger', 30), null); tx(p1, 545, 120, C('--text'), 12, 800);
+        if (sh) { rr(800, 200, 300, 50, 10, soft('--trigger', 30), null); tx('PID 7: python trigger.py', 950, 230, C('--text'), 12, 800); arrow(710, 130, 800, 210, C('--edge')); }
+        if (T > sig && T < sig + 0.8) { const f = (T - sig) / 0.8; rr(lerp(240, 380, f) - 40, 150, 80, 24, 6, C('--warn'), null); tx('SIGTERM', lerp(240, 380, f), 167, '#fff', 11, 800); }
+        if (!sh) { if (T > sig + 1) tx('→ saves checkpoint, LeaveGroup, exits 0 ✓', 545, 175, C('--good'), 13, 800); status(T > sig + 1.5 ? 'stopped cleanly in about 1 s' : 'docker stop → SIGTERM to process 1', T > sig + 1.5 ? '--good' : null); }
+        else {
+          if (T > sig + 1) tx('sh ignores it, Python never hears it', 545, 175, C('--crit'), 12, 800);
+          const left = Math.max(0, Math.ceil(10 - (T - sig - 0.8) * 2)); if (T > sig + 0.8 && left > 0) tx(`waiting… SIGKILL in ${left} s`, 950, 140, C('--warn'), 14, 800);
+          if (left === 0) { tx('SIGKILL → exit 137, no final checkpoint ✗', 950, 140, C('--crit'), 13, 800); status('every stop takes 10 s and ends in a kill', '--crit'); } else status('docker stop → SIGTERM to process 1 (which is sh, not Python)');
+        }
+      } },
+  ];
+
+  /* ---------- deck: steps 10-11, Kubernetes ---------- */
+  const stepK = [
+    { title: '1 · Kubernetes in one idea: you declare, controllers make it true',
+      text: ['You don\'t tell Kubernetes "start a process". You write down the <b>desired state</b>: "I want 2 copies of ingest". It\'s stored in the cluster.',
+             'A <b>controller</b> runs a loop forever: <b>observe</b> what exists → <b>compare</b> with what\'s wanted → <b>act</b> on the difference. Then again.',
+             'Watch: one pod is deleted. The loop sees 1 ≠ 2 and creates a replacement within moments. Nobody had to notice or type a command.',
+             'Everything in Kubernetes works like this: Deployments, StatefulSets, Services, ArgoCD itself.'],
+      draw(t) {
+        const T = t % 12, delAt = 4, newAt = 5.6;
+        rr(40, 90, 230, 150, 12, C('--surface-2'), C('--border'), 1.5); tx('desired state (YAML)', 155, 118, C('--text'), 13, 800);
+        ctx.font = '600 13px JetBrains Mono, monospace'; ctx.fillStyle = C('--text'); ctx.textAlign = 'left'; ctx.fillText('kind: Deployment', 62, 156); ctx.fillText('name: ingest', 62, 180); ctx.fillText('replicas: 2', 62, 204);
+        const cx = 480, cy = 165, r = 80, a = T * 1.6;
+        ctx.strokeStyle = C('--kafka'); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke(); dot(cx + r * Math.cos(a), cy + r * Math.sin(a), 8, C('--kafka'));
+        tx('controller loop', cx, cy - 6, C('--text'), 13, 800); tx('observe → compare → act', cx, cy + 16, C('--text-2'), 11, 600);
+        arrow(272, 165, cx - r - 6, 165);
+        const have = T < delAt ? 2 : T < newAt ? 1 : 2;
+        pod(760, 70, 'ingest-7548f-87cl8', 'Running', '--good');
+        if (T < delAt) pod(760, 190, 'ingest-7548f-vvclk', 'Running', '--good');
+        else if (T < delAt + 0.8) { ctx.globalAlpha = 0.35; pod(760, 190, 'ingest-7548f-vvclk', 'deleted', '--crit'); ctx.globalAlpha = 1; }
+        if (T >= newAt) pod(960, 190, 'ingest-7548f-l7gnp', T < newAt + 1.2 ? 'ContainerCreating' : 'Running', T < newAt + 1.2 ? '--warn' : '--good');
+        arrow(cx + r + 6, 165, 752, 165, C('--kafka'));
+        status(`want 2 · have ${have}` + (have < 2 ? '  → the controller creates a new pod' : T > newAt ? '  ✓ back to desired, with a new name' : ''), have < 2 ? '--warn' : null);
+      } },
+    { title: '2 · Who does what when a pod is created',
+      text: ['<b>ArgoCD / kubectl</b> sends the YAML to the <b>API server</b>, the only door into the cluster. It stores the object in the cluster database.',
+             'The <b>scheduler</b> sees a pod with no node and picks one: it must have enough free CPU and memory (the pod\'s <code>requests</code>), and, for a pod with a disk, the node where that disk is.',
+             'The <b>kubelet</b> on that node (one per node) pulls the image, creates the pod\'s network (an IP like 10.42.x.y), runs the init container (create the topic), then the main container.',
+             'When the <b>readiness probe</b> passes, the pod is added to its Service and starts getting traffic. You saw all these steps in the lab\'s event list: Scheduled, Pulling, Pulled, Created, Started.'],
+      draw(t) {
+        const T = t % 14, steps = [['API server stores it', 0.5], ['Scheduled → k3d-dev-agent-1', 2.0], ['Pulling image…', 3.5], ['Init: create-topic', 5.5], ['Running (not ready yet)', 7.5], ['Ready → added to the Service', 9.0]];
+        box(30, 130, 150, 70, 'ArgoCD', '--oha', 'or kubectl apply'); box(250, 130, 170, 70, 'API server', '--kafka', '+ database');
+        box(250, 240, 170, 60, 'scheduler', '--pool'); arrow(182, 165, 248, 165); arrow(335, 202, 335, 238, C('--pool'));
+        ['k3d-dev-agent-0', 'k3d-dev-agent-1', 'k3d-dev-agent-2'].forEach((n, i) => {
+          const x = 500 + i * 230, chosen = i === 1 && T >= 2.0;
+          ctx.setLineDash([6, 5]); rr(x, 40, 210, 250, 12, chosen ? soft('--sim', 8) : null, chosen ? C('--sim') : C('--edge'), 1.5); ctx.setLineDash([]);
+          tx(n, x + 105, 64, C('--text-2'), 12, 700); tx('kubelet', x + 105, 270, C('--text-3'), 11, 600);
+        });
+        if (T >= 2.0) arrow(422, 260, 728, 200, C('--pool'));
+        let cur = 0; steps.forEach(([, at], i) => { if (T >= at) cur = i; });
+        if (T >= 2.0) { const col = cur >= 5 ? '--good' : '--warn'; rr(745, 120, 180, 60, 10, C('--surface'), C('--border'), 1); rr(745, 120, 6, 60, 3, C(col), null); tx('trigger-0', 760, 144, C('--text'), 13, 800, 'left'); tx(steps[cur][0].replace(' → k3d-dev-agent-1', ''), 760, 166, C('--text-2'), 11, 600, 'left'); }
+        status(steps[cur][0]);
+      } },
+    { title: '3 · Deployment vs StatefulSet: what comes back after a pod is deleted',
+      controls: [{key: 'mode', options: [['dep', 'Deployment (ingest)'], ['sts', 'StatefulSet (trigger)']]}],
+      text: ['<b>Deployment</b>, for stateless programs like ingest: every copy is interchangeable. A replacement gets a <b>new random name</b> and can land on <b>any node</b>. Measured: ready in 2.7 s.',
+             '<b>StatefulSet</b>, for programs with state like the trigger and Redpanda: each pod has a <b>fixed name</b> (trigger-0) and <b>its own disk</b> (a PersistentVolumeClaim, 💾) that follows that name.',
+             'Our disks (local-path) are folders on one node, so trigger-0 must come back <b>on that same node</b>. Measured: same name, same node, "restored 250,000 events".',
+             'A StatefulSet also guarantees <b>at most one</b> trigger-0 at a time: two copies writing the same checkpoint would corrupt it.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 9, sts = s.mode === 'sts', delAt = 2.5, newAt = 3.8;
+        ['k3d-dev-agent-0', 'k3d-dev-agent-1', 'k3d-dev-agent-2'].forEach((n, i) => { const x = 60 + i * 370; ctx.setLineDash([6, 5]); rr(x, 40, 330, 230, 12, null, C('--edge'), 1.5); ctx.setLineDash([]); tx(n, x + 165, 66, C('--text-2'), 12, 700); });
+        if (sts) { rr(490, 200, 250, 50, 10, soft('--good', 25), C('--good'), 1.5); tx('💾 disk state-trigger-0 (on this node)', 615, 230, C('--text'), 12, 700); }
+        const oldName = sts ? 'trigger-0' : 'ingest-7548f-vvclk', newName = sts ? 'trigger-0' : 'ingest-7548f-87cl8', newX = sts ? 520 : 890;
+        if (T < delAt) pod(520, 110, oldName, 'Running', '--good');
+        else if (T < newAt) { ctx.globalAlpha = 0.35; pod(520, 110, oldName, 'Terminating', '--crit'); ctx.globalAlpha = 1; }
+        if (T >= newAt) pod(newX, 110, newName, T < newAt + 1.2 ? 'starting' : 'Running', T < newAt + 1.2 ? '--warn' : '--good', sts && T > newAt + 1.2 ? 'restored checkpoint' : '');
+        status(T < delAt ? 'kubectl delete pod …' : T < newAt ? 'the controller sees one pod missing' : sts ? 'same name, same node, same disk: it continues where it stopped' : 'a new pod with a new name, on whichever node fits', T >= newAt ? '--good' : null);
+      } },
+    { title: '4 · Services: one stable name in front of changing pods',
+      controls: [{key: 'mode', options: [['ok', 'Service, all pods ready'], ['nr', 'one pod not ready'], ['hl', 'headless (Redpanda)']]}],
+      text: ['Pods come and go and their IPs change. A <b>Service</b> gives them one stable name (<code>ingest:8090</code>) and a virtual IP. kube-proxy spreads requests over the pods behind it.',
+             'Only pods whose <b>readiness probe</b> passes receive traffic. A pod that is starting or unhealthy is skipped automatically (grey).',
+             'Your laptop reaches the Service through a <b>NodePort</b>: port 30090 on any node.',
+             '<b>Headless</b> Service (Redpanda): no virtual IP. DNS returns each pod\'s own name (<code>redpanda-0.redpanda…</code>), because a Kafka client must talk to the <i>specific</i> broker that leads a partition, not to "any".'],
+      draw(t, s) {
+        const T = t % 6, hl = s.mode === 'hl', nr = s.mode === 'nr';
+        box(30, 130, 170, 70, hl ? 'trigger' : 'detector-sim', hl ? '--trigger' : '--sim', hl ? 'Kafka client' : 'POST /events');
+        if (!hl) {
+          box(320, 120, 230, 90, 'Service ingest', '--ingest', 'ingest:8090 · NodePort 30090');
+          const pods = [['ingest-…-87cl8', true], ['ingest-…-l7gnp', !nr], ['ingest-…-q2x9w', true]];
+          pods.forEach(([n, r], i) => pod(760, 40 + i * 95, n, r ? 'Ready' : 'Running, NOT ready', r ? '--good' : '--warn'));
+          arrow(202, 165, 318, 165);
+          const ready = pods.map((p, i) => i).filter(i => pods[i][1]);
+          for (let k = 0; k < 12; k++) { const st0 = k * 0.5, age = T - st0; if (age < 0 || age > 0.9) continue; const target = ready[k % ready.length], f = age / 0.9;
+            dot(f < 0.4 ? lerp(200, 550, f / 0.4) : lerp(550, 758, (f - 0.4) / 0.6), f < 0.4 ? 165 : lerp(165, 63 + target * 95, (f - 0.4) / 0.6), 6, C('--sim')); }
+          pods.forEach((p, i) => arrow(552, 165, 756, 63 + i * 95, p[1] ? C('--edge') : C('--grid')));
+          status(nr ? 'the not-ready pod is skipped: requests go only to the 2 ready ones' : 'requests are spread over the 3 ready pods');
+        } else {
+          box(330, 40, 300, 80, 'DNS (headless Service redpanda)', '--kafka', 'returns the pods themselves');
+          pod(800, 150, 'redpanda-0', 'Ready · broker 0', '--good');
+          rr(330, 170, 340, 46, 8, C('--surface-2'), C('--border'), 1); tx('redpanda-0.redpanda.tier0.svc.cluster.local', 500, 198, C('--text'), 11, 700);
+          arrow(202, 150, 328, 90, C('--edge')); if (T > 1.5) arrow(672, 193, 798, 173, C('--good'));
+          status('the client connects straight to the broker by its own stable name');
+        }
+      } },
+    { title: '5 · Three ways a pod can die, and who repairs each',
+      controls: [{key: 'mode', options: [['delete', 'pod deleted'], ['crash', 'container crashes (kill -9)'], ['loop', 'it keeps crashing']]}],
+      text: ['<b>Pod deleted</b> (kubectl delete, a node drained): the <b>controller</b> (Deployment / StatefulSet) makes a replacement pod. Note: even <code>--force --grace-period=0</code> sends SIGTERM first. It is not a kill -9.',
+             '<b>Container crashes</b> (kill -9, a bug, out of memory): the pod stays; the <b>kubelet</b> restarts the container inside it. The restart count goes up (↻ 1) and the last exit code shows 137 (= 128 + signal 9).',
+             '<b>Keeps crashing</b>: the kubelet waits longer before each restart, 10 s, 20 s, 40 s… up to 5 min: <b>CrashLoopBackOff</b>. That stops a broken program from hammering the node.',
+             'The lab\'s ☠ button does the real crash (through crictl, the container runtime on the node); clicking a pod does the delete.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 12, m = s.mode;
+        rr(380, 40, 440, 230, 14, null, C('--edge'), 1.5); tx('node k3d-dev-agent-0', 600, 64, C('--text-2'), 12, 700);
+        if (m === 'delete') {
+          box(40, 120, 220, 70, 'ReplicaSet controller', '--kafka', '"want 1"');
+          if (T < 2) pod(420, 110, 'ingest-7548f-87cl8', 'Running', '--good'); else if (T < 3) { ctx.globalAlpha = 0.35; pod(420, 110, 'ingest-7548f-87cl8', 'Terminating (SIGTERM)', '--crit'); ctx.globalAlpha = 1; }
+          if (T >= 2.6) { pod(620, 180, 'ingest-7548f-q2x9w', T < 4 ? 'starting' : 'Running', T < 4 ? '--warn' : '--good'); arrow(262, 160, 612, 200, C('--kafka')); }
+          status(T < 2 ? 'kubectl delete pod ingest-7548f-87cl8' : 'a new pod, new name: made by the controller', T >= 4 ? '--good' : null);
+        } else {
+          box(40, 120, 220, 70, 'kubelet (on the node)', '--pool', 'restarts containers');
+          const delays = m === 'crash' ? [] : [10, 20, 40], crashes = m === 'crash' ? [2] : [1.5, 4, 7.5];
+          let restarts = 0, state = 'Running', col = '--good';
+          crashes.forEach((c, i) => { if (T >= c) { restarts = i + 1; const back = m === 'crash' ? 0.8 : [1, 2, 3.5][i]; if (T < c + back) { state = m === 'crash' ? 'Error (exit 137)' : `CrashLoopBackOff: waiting ${delays[i]} s`; col = '--crit'; } else { state = 'Running'; col = '--good'; } } });
+          pod(500, 130, 'ingest-7548f-87cl8', state, col, restarts ? `↻ ${restarts} · last exit 137` : '');
+          arrow(262, 155, 492, 155, C('--pool'));
+          status(m === 'crash' ? (T >= 2.8 ? 'same pod, container restarted in place (↻ 1)' : T >= 2 ? '💥 SIGKILL: exit code 137' : 'running…') : 'each new crash → a longer wait before the next restart', T >= 2 && m === 'crash' ? null : m === 'loop' && T > 1.5 ? '--warn' : null);
+        }
+      } },
+    { title: '6 · GitOps with ArgoCD: git is the source of truth',
+      controls: [{key: 'mode', options: [['image', 'someone runs kubectl set image'], ['replicas', 'the lab scales to 2'], ['commit', 'you push a new image tag']]}],
+      text: ['The cluster\'s desired state lives in <b>git</b> (<code>deploy/</code>). <b>ArgoCD</b> runs in the cluster, compares git with what\'s running, and fixes any difference. Every change is a commit: reviewable, and undoable with <code>git revert</code>.',
+             '<b>Manual change</b> (kubectl set image): the cluster now differs from git. With <b>selfHeal</b>, ArgoCD puts git\'s version back. Measured: 1 second.',
+             '<b>Replica count</b>: we told ArgoCD to ignore <code>/spec/replicas</code>, so the lab (and later an autoscaler, T01) can change it without ArgoCD fighting back.',
+             '<b>Deploy</b> = commit a new image tag and push. ArgoCD sees it and Kubernetes rolls the pods: new pod starts, old one stops.'],
+      draw(t, s) {
+        if (s._m !== s.mode) { s._m = s.mode; s.st = t; }
+        const T = (t - s.st) % 10, m = s.mode;
+        box(30, 110, 230, 110, 'git (GitHub, main)', '--file', m === 'commit' && T > 1 ? 'image tag: 9f3c2a1 (new commit)' : 'image tag: ef2d6de · replicas: 1');
+        const cx = 470, cy = 165, a = T * 1.6; ctx.strokeStyle = C('--oha'); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, 70, 0, 7); ctx.stroke(); dot(cx + 70 * Math.cos(a), cy + 70 * Math.sin(a), 8, C('--oha'));
+        tx('ArgoCD', cx, cy - 4, C('--text'), 14, 800); tx('git vs cluster', cx, cy + 16, C('--text-2'), 11, 600);
+        arrow(262, 165, cx - 76, 165); arrow(cx + 76, 165, 640, 165, C('--oha'));
+        rr(650, 40, 520, 250, 14, null, C('--edge'), 1.5); tx('cluster · deployment ingest', 910, 64, C('--text-2'), 12, 700);
+        if (m === 'image') {
+          const drift = T > 1.5 && T < 3; pod(700, 110, 'ingest pod', drift ? 'image: busybox (changed by hand)' : 'image: tier0-ingest:ef2d6de', drift ? '--crit' : '--good');
+          if (T > 3) tx('↺ reverted to what git says', 910, 230, C('--good'), 13, 800);
+          status(T < 1.5 ? 'all in sync' : drift ? 'drift! the cluster no longer matches git' : 'selfHeal: ArgoCD re-applied git\'s version (~1 s)', drift ? '--crit' : T > 3 ? '--good' : null);
+        } else if (m === 'replicas') {
+          pod(700, 90, 'ingest-…-87cl8', 'Running', '--good'); if (T > 1.5) pod(700, 160, 'ingest-…-l7gnp', T < 2.6 ? 'starting' : 'Running', T < 2.6 ? '--warn' : '--good');
+          status(T < 1.5 ? 'replicas: 1' : 'replicas: 2 ≠ git\'s 1, but /spec/replicas is ignored: ArgoCD leaves it alone, still "Synced"');
+        } else {
+          const roll = T > 3; pod(700, 90, 'ingest-…-87cl8', roll && T > 5 ? 'Terminating' : 'Running · ef2d6de', roll && T > 5 ? '--crit' : '--good');
+          if (roll) pod(920, 170, 'ingest-…-z81pd', T < 4.5 ? 'starting · 9f3c2a1' : 'Running · 9f3c2a1', T < 4.5 ? '--warn' : '--good');
+          status(T < 1 ? 'git commit + git push' : T < 3 ? 'ArgoCD notices the new commit' : 'rolling update: new pod first, then the old one stops', T > 5 ? '--good' : null);
+        }
+      } },
+  ];
+
+  const DECKS = [
+    {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
+    {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
+    {id: 's9', label: 'Step 9 · containers', h2: 'Step 9: containers', slides: step9},
+    {id: 'k8s', label: 'Steps 10–11 · Kubernetes', h2: 'Steps 10–11: Kubernetes and GitOps', slides: stepK},
+  ];
+  const qs = new URLSearchParams(location.search);
+  let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;
+  function pickDeck(d) {
+    deck = d; slides = d.slides; $('sl-h2').textContent = d.h2;
+    $('sl-tabs').innerHTML = DECKS.map(x => `<button class="${x === d ? 'on' : ''}" data-d="${x.id}">${x.label}</button>`).join('');
+    $('sl-tabs').querySelectorAll('button').forEach(b => b.onclick = () => { pickDeck(DECKS.find(x => x.id === b.dataset.d)); show(0); });
+  }
+  pickDeck(deck);
 
   function show(i) {
     cur = (i + slides.length) % slides.length; st = {}; t0 = performance.now();
