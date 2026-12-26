@@ -11,7 +11,7 @@ resources:
 images:
   - name: tier0-ingest
     newName: ctlptl-registry:5000/tier0-ingest
-    newTag: 905d479
+    newTag: 85af56d
   - name: tier0-trigger
     newName: ctlptl-registry:5000/tier0-trigger
-    newTag: 9714ba8
+    newTag: 85af56d
