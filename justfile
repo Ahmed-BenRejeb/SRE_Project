@@ -76,3 +76,21 @@ push *svcs="ingest trigger":
 # Lab against the k3d cluster: ingest/trigger/Redpanda are pods; Start/Stop scale them, kill -9 deletes the pod
 lab-k8s:
     LAB_RUNTIME=k8s python3 tools/lab/lab.py
+
+# After an interrupted full replay: resend only the event_ids the trigger hasn't counted.
+# (Run it once the replay has finished. Duplicates are harmless: the trigger skips them.)
+replay-gaps url="http://172.28.0.5:30090/events":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kubectl --context k3d-dev -n tier0 cp -c trigger trigger-0:/state/checkpoint.npz /tmp/tier0-ck.npz
+    (cd drills/d2 && go build -o bin/d2 .)
+    cd trigger && uv run gaps.py /tmp/tier0-ck.npz | while read -r start count; do
+        echo "resending event_id $start .. $((start + count - 1))"
+        (cd ../detector-sim && .venv/bin/python sim.py --rate 0 --start "$start" --limit "$count" 2>/dev/null) \
+            | ../drills/d2/bin/d2 -workers 16 -url {{url}} 2>&1 | tail -1
+    done
+
+# Compare the cluster trigger's histogram with the offline one (step 8's proof, on the full replay)
+compare-k8s:
+    kubectl --context k3d-dev -n tier0 cp -c trigger trigger-0:/state/checkpoint.npz /tmp/tier0-ck.npz
+    cd trigger && uv run compare.py --checkpoint /tmp/tier0-ck.npz

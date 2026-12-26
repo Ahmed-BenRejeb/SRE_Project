@@ -57,6 +57,13 @@ M_MESSAGES = Counter("trigger_messages", "Kafka messages handled by this process
 M_PAIRS = Counter("trigger_pairs", "Opposite-charge muon pairs added to the histogram by this process")
 M_CKPT = Histogram("trigger_checkpoint_duration_seconds", "Time to write one checkpoint (fsync included)",
                    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5))
+# End-to-end latency ("freshness"): how old an event is when the trigger counts it =
+# now - sent_at_ns (stamped by the sim when it sent the event). Covers sim -> ingest -> Redpanda ->
+# trigger. Only valid because sim and trigger read the same clock (same machine); across machines
+# you'd need synchronised clocks (NTP/PTP), or the number includes their offset.
+# Buckets go up to 10 min: during a replay the trigger may run minutes behind (that IS the lag).
+M_E2E = Histogram("trigger_event_age_seconds", "Event age when counted by the trigger (now - sent_at_ns)",
+                  buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600))
 G_STATE = Gauge("trigger_state", "Totals in the histogram state (restored from the checkpoint)", ["what"])
 G_OFFSET = Gauge("trigger_next_offset", "Next offset the trigger will read, per partition", ["partition"])
 G_CKPT_TS = Gauge("trigger_last_checkpoint_timestamp_seconds", "Unix time of the last checkpoint")
@@ -105,30 +112,32 @@ class State:
 
 # `-> ...` and `: bytes` are type hints: documentation for readers and tools, not enforced at runtime.
 def parse(raw: bytes):
-    """Return (event_id, pair) for a valid v1 event, where pair is None unless the event has
-    exactly two opposite-charge muons. Raise ValueError/KeyError/TypeError for a bad message.
+    """Return (event_id, pair, sent_at_ns) for a valid v1 event, where pair is None unless the
+    event has exactly two opposite-charge muons. Raise ValueError/KeyError/TypeError for a bad message.
     Ingest already validated it; we check again because a topic accepts bytes from anyone
     (your rpk messages, an old producer...). One bad message must not crash the consumer."""
     ev = json.loads(raw)
     if ev["v"] != 1:
         raise ValueError("unknown version")
-    eid, muons = ev["event_id"], ev["muons"]
+    eid, muons, sent = ev["event_id"], ev["muons"], ev.get("sent_at_ns", 0)
     if type(eid) is not int or eid < 0 or not isinstance(muons, list):
         raise ValueError("bad event_id or muons")
     if len(muons) != 2:
-        return eid, None
+        return eid, None, sent
     a, b = muons
     if a["charge"] == b["charge"]:
-        return eid, None
-    return eid, (float(a["pt"]), float(a["eta"]), float(a["phi"]),
-                 float(b["pt"]), float(b["eta"]), float(b["phi"]))
+        return eid, None, sent
+    pair = (float(a["pt"]), float(a["eta"]), float(a["phi"]),
+            float(b["pt"]), float(b["eta"]), float(b["phi"]))
+    return eid, pair, sent
 
 
-def apply_batch(state: State, msgs) -> None:
+def apply_batch(state: State, msgs) -> list:
     """Process one batch of Kafka messages: move the bookmarks, skip bad messages and duplicates,
     then compute all the pair masses of the batch at once (numpy, much faster than one by one)
-    and add them to the histogram."""
-    pairs = []
+    and add them to the histogram. Returns the sent_at_ns of every newly counted event
+    (for the end-to-end latency metric)."""
+    pairs, sent_times = [], []
     c = state.c
     for m in msgs:
         if m.error():
@@ -138,7 +147,7 @@ def apply_batch(state: State, msgs) -> None:
         state.offsets[m.partition()] = m.offset() + 1
         c["messages"] += 1
         try:
-            eid, pair = parse(m.value())
+            eid, pair, sent = parse(m.value())
         except (ValueError, KeyError, TypeError) as e:
             c["bad"] += 1
             if c["bad"] <= 5:
@@ -152,6 +161,7 @@ def apply_batch(state: State, msgs) -> None:
             continue
         state.seen[eid] = True
         c["events"] += 1
+        sent_times.append(sent)
         if pair:
             pairs.append(pair)
     if pairs:
@@ -160,6 +170,7 @@ def apply_batch(state: State, msgs) -> None:
         m = pair_mass((p[:, 0], p[:, 1], p[:, 2], mass), (p[:, 3], p[:, 4], p[:, 5], mass))
         state.counts += np.histogram(m, bins=BINS)[0]
         c["selected"] += len(pairs)
+    return sent_times
 
 
 def main():
@@ -315,12 +326,16 @@ def main():
         if msgs:
             with lock:
                 before = dict(state.c)
-                apply_batch(state, msgs)
+                sent_times = apply_batch(state, msgs)
                 # metrics: what this batch did = the change in each counter
                 for outcome, key in (("event", "events"), ("duplicate", "duplicates"), ("bad", "bad"),
                                      ("out_of_range", "out_of_range")):
                     M_MESSAGES.labels(outcome).inc(state.c[key] - before[key])
                 M_PAIRS.inc(state.c["selected"] - before["selected"])
+            now_ns = time.time_ns()
+            for sent in sent_times:      # outside the lock: observing doesn't touch the state
+                if sent:
+                    M_E2E.observe((now_ns - sent) / 1e9)
         now = time.monotonic()
         if now >= next_ckpt:
             checkpoint()

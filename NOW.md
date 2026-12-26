@@ -19,26 +19,28 @@ makes this feel impossible. Do them one at a time.
 - [x] CMS dataset downloaded (2.2 GB)
 
 ## Part A: see the physics (Python, which you already know)
-- [ ] **1. Offline plot.** uproot: events with exactly 2 opposite-charge muons, then invariant
+- [x] **1. Offline plot.** uproot: events with exactly 2 opposite-charge muons, then invariant  ✓ 61,540,413 events → 24,067,843 opposite-charge pairs (32 s).
       mass, then a log-log histogram. Done when you can see the J/ψ and Z peaks. Save the PNG.
-- [ ] **2. Peek at the data.** Print 5 events as JSON. Decide what one event message looks like.
+- [x] **2. Peek at the data.** Print 5 events as JSON. Decide what one event message looks like.  ✓ schema v1: docs/event-schema.md, 215 bytes/event.
 
 ## Part B: a pipeline on the laptop (no Kubernetes)
-- [ ] **3. detector-sim** reads the ROOT file and prints one JSON event per line at N events/s.
-- [ ] **4. ingest**: move D1 into `ingest/`. sim POSTs to it, and it prints what it receives.
+- [x] **3. detector-sim** reads the ROOT file and prints one JSON event per line at N events/s.  ✓ 73.8k events/s unpaced; deadline pacing exact at 5k/s.
+- [x] **4. ingest**: move D1 into `ingest/`. sim POSTs to it, and it prints what it receives.  ✓ 220,000 sent = 220,000 received.
       Done when the count sent equals the count received.
-- [ ] **5. D2 worker pool** (Go drill, tutor mode). Short, and it prepares you for step 7.
-- [ ] **6. Redpanda in one `docker run`.** Produce and consume one message by hand with `rpk`.
-- [ ] **7. ingest → Redpanda.** ingest produces to `raw-events`.
-- [ ] **8. trigger** (Python) consumes and builds the histogram in memory, then saves a PNG every
+- [x] **5. D2 worker pool** (Go drill, tutor mode). Short, and it prepares you for step 7.  ✓ 1 → 16 workers: 9.9k → 38.8k/s; MaxIdleConnsPerHost=2 halves it.
+- [x] **6. Redpanda in one `docker run`.** Produce and consume one message by hand with `rpk`.
+- [x] **7. ingest → Redpanda.** ingest produces to `raw-events`.  ✓ acks=all: 50k → 16k/s at 16 connections; Kafka count = ingest count.
+- [x] **8. trigger** (Python) consumes and builds the histogram in memory, then saves a PNG every  ✓ live == offline, 0 of 2,999 bins differ (500k events, also after kill -9). Full replay: pending.
       N seconds. Done when the live plot matches the plot from step 1. 🎉 The pipeline works.
 
 ## Part C: move it to the cluster, one piece at a time
-- [ ] **9. Dockerfiles** for sim, ingest and trigger. Run all three with containers.
-- [ ] **10. Redpanda on k3d** through ArgoCD (your first real app in `deploy/apps/`).
-- [ ] **11. The three services on k3d** through ArgoCD. The same plot appears.
-- [ ] **12. Metrics:** kube-prometheus-stack, plus a `/metrics` endpoint in each service.
+- [x] **9. Dockerfiles** for sim, ingest and trigger. Run all three with containers.  ✓ ingest image 20.6 MB (distroless); state survives container deletion.
+- [x] **10. Redpanda on k3d** through ArgoCD (your first real app in `deploy/apps/`).  ✓ StatefulSet + headless Service; self-heal reverts drift in ~1 s.
+- [x] **11. The three services on k3d** through ArgoCD. The same plot appears.  ✓ laptop → cluster 9,971/s (d2 ×16); compare MATCH inside k8s.
+- [~] **12. Metrics:** kube-prometheus-stack, plus a `/metrics` endpoint in each service.  (stack, trigger and Redpanda metrics live; ingest /metrics deploys after the full replay)
       One dashboard showing events/s at each hop.
+
+_Ahmed: add your one-line "what surprised me" next to each ticked step when you review it._
 
 ## Part D: the rest of T00 (only after step 12)
 - [ ] 13. MinIO + Parquet batches from trigger
