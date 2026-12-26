@@ -49,6 +49,12 @@ type server struct {
 	kafka   *kgo.Client // a pointer; nil means count-only mode (-brokers "")
 	topic   string
 	timeout time.Duration // how long a request may wait for Redpanda's ack
+
+	// Fault injection, for testing the ledger (T00.5). 0 = off (the default).
+	// Deterministic on purpose, so the test knows exactly how many events are affected:
+	// dropEvery=100 -> every event_id divisible by 100 (1%) gets a 202 but is NOT stored (a silent-loss bug);
+	// dupEvery=200  -> every event_id with remainder 1 (0.5%) is stored TWICE (like a retry after a lost reply).
+	dropEvery, dupEvery int64
 }
 
 // getStats returns the counters as JSON, for tools/lab.
@@ -104,6 +110,13 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if s.dropEvery > 0 && *e.EventID%s.dropEvery == 0 {
+		faults.WithLabelValues("drop").Inc()
+		s.stats.accepted.Add(1)
+		w.WriteHeader(http.StatusAccepted) // FAULT: lie to the sender, the event is never stored
+		return
+	}
+
 	if s.kafka != nil {
 		// Key = dataset/event_id: spreads events over partitions, and a replayed event always
 		// lands in the same partition (useful for deduplication later).
@@ -126,6 +139,10 @@ func (s *server) createEvent(w http.ResponseWriter, req *http.Request) {
 		// ProduceSync blocks until Redpanda acknowledges (acks=all) or the record fails.
 		// Only after that do we answer 202: the sender may forget the event once it sees 202.
 		err := s.kafka.ProduceSync(ctx, rec).FirstErr()
+		if err == nil && s.dupEvery > 0 && *e.EventID%s.dupEvery == 1 {
+			faults.WithLabelValues("duplicate").Inc()
+			err = s.kafka.ProduceSync(ctx, rec).FirstErr() // FAULT: store the same event a second time
+		}
 		produceSeconds.Observe(time.Since(t0).Seconds()) // metric: how long we waited for Redpanda
 		if err != nil {
 			s.stats.produceFailed.Add(1)
@@ -193,10 +210,16 @@ func main() {
 	brokers := flag.String("brokers", "localhost:19092", `Kafka/Redpanda seed brokers, comma-separated ("" = don't produce, count only)`)
 	topic := flag.String("topic", "raw-events", "topic to produce to (must already exist)")
 	linger := flag.Duration("linger", 0, "producer linger: wait this long for more records before sending a batch")
+	dropEvery := flag.Int64("fault-drop-every", 0, "TESTING ONLY: answer 202 but don't store event_ids divisible by N")
+	dupEvery := flag.Int64("fault-dup-every", 0, "TESTING ONLY: store event_ids with remainder 1 (mod N) twice")
 	timeout := flag.Duration("produce-timeout", 5*time.Second, "max time a request waits for Redpanda before answering 503 (records already in flight wait for the ack regardless)")
 	flag.Parse()
 
-	s := &server{print: *printEvents, started: time.Now(), topic: *topic, timeout: *timeout}
+	s := &server{print: *printEvents, started: time.Now(), topic: *topic, timeout: *timeout,
+		dropEvery: *dropEvery, dupEvery: *dupEvery}
+	if *dropEvery > 0 || *dupEvery > 0 {
+		log.Printf("WARNING: FAULT INJECTION ON: drop every %d, duplicate every %d (for testing the ledger)", *dropEvery, *dupEvery)
+	}
 	if *brokers != "" {
 		cl, err := newKafka(*brokers, *topic, *linger, *timeout)
 		if err != nil {

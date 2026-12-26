@@ -11,7 +11,7 @@ resume from a point where "what we counted" and "where we are in the log" agree.
 Kafka afterwards only feeds the lag numbers in `rpk group describe` and the lab.
 
 HTTP endpoints (one small server thread):  GET /stats (JSON, for the lab) · /histogram (JSON, the
-live plot) · /plot.png · /metrics (Prometheus, step 12)
+live plot) · /plot.png · /metrics (Prometheus, step 12) · /seen?start=&count= (packed bitmap, ledger)
 
 Usage:  uv run trigger.py [--fresh] [--brokers localhost:19092] [--topic raw-events]
 """
@@ -24,6 +24,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
@@ -267,6 +268,15 @@ def main():
                     for p, o in state.offsets.items():
                         G_OFFSET.labels(str(p)).set(o)
                 self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
+            elif self.path.split("?")[0] == "/seen":
+                # The "seen" list for event_ids [start, start+count), packed 8 ids per byte.
+                # The ledger (T00.5) compares it with what is in Kafka to find lost events.
+                q = parse_qs(urlsplit(self.path).query)
+                start = int(q.get("start", ["0"])[0])
+                count = int(q.get("count", [str(len(state.seen) - start)])[0])
+                with lock:
+                    body = np.packbits(state.seen[start:start + count]).tobytes()
+                self._send(200, body, "application/octet-stream")
             elif self.path.split("?")[0] == "/plot.png" and args.png.exists():
                 self._send(200, args.png.read_bytes(), "image/png")
             else:

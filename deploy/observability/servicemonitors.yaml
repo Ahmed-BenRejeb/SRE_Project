@@ -33,3 +33,13 @@ spec:
     matchLabels: {app: redpanda, metrics: "true"}
   endpoints:
     - {port: admin, path: /public_metrics, interval: 5s}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ledger
+spec:
+  selector:
+    matchLabels: {app: ledger}
+  endpoints:
+    - {port: http, path: /metrics, interval: 15s}

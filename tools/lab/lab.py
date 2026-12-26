@@ -38,7 +38,7 @@ KUBE_CONTEXT = os.environ.get("KUBE_CONTEXT", "k3d-dev")
 K8S_NS = "tier0"
 # What the lab may scale from the browser (kind/name -> label of its pods). Nothing else.
 K8S_WORKLOADS = {"deployment/ingest": "app=ingest", "statefulset/trigger": "app=trigger",
-                 "statefulset/redpanda": "app=redpanda"}
+                 "statefulset/redpanda": "app=redpanda", "statefulset/ledger": "app=ledger"}
 
 
 def kubectl(*args, timeout=6):
@@ -506,7 +506,7 @@ class Lab:
         return (r.stderr or r.stdout).strip() if r.returncode else None
 
     def k8s_delete_pod(self, pod):
-        if not re.fullmatch(r"(ingest|trigger|redpanda)-[\w-]+", pod):
+        if not re.fullmatch(r"(ingest|trigger|redpanda|ledger)-[\w-]+", pod):
             return f"not allowed: delete pod {pod}"
         self.log("lab", f"$ kubectl -n tier0 delete pod {pod} --wait=false")
         r = kubectl("delete", "pod", pod, "--wait=false")

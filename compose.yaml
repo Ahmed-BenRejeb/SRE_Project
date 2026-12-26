@@ -74,6 +74,22 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 15s
 
+  # T00.5 ledger: same image as the trigger, different program. Own checkpoint in the same state dir.
+  ledger:
+    build: ./trigger
+    entrypoint: ["python", "ledger.py", "serve"]
+    command: ["--brokers", "redpanda:9092", "--topic", "${TOPIC:-raw-events}", "--trigger", "http://trigger:8092",
+              "--addr", "0.0.0.0:8093", "--checkpoint", "/app/trigger/state/ledger.npz"]
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "${LEDGER_PORT:-8093}:8093"
+    volumes:
+      - ${TRIGGER_STATE:-./trigger/state}:/app/trigger/state
+    depends_on:
+      topics:
+        condition: service_completed_successfully
+    stop_grace_period: 15s
+
   sim:
     build: ./detector-sim
     profiles: ["tools"]

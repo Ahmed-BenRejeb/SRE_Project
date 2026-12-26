@@ -44,6 +44,12 @@ var (
 
 	// Only the wait for Redpanda's ack. Comparing it with requestSeconds shows where the time goes:
 	// if the two are almost equal, ingest is waiting on Redpanda, not doing its own work.
+	// Fault injection (testing only): how many events were deliberately dropped or duplicated.
+	faults = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ingest_faults_injected_total",
+		Help: "Events deliberately dropped or duplicated by the -fault-* flags (should be 0 in normal runs).",
+	}, []string{"kind"})
+
 	produceSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "ingest_produce_duration_seconds",
 		Help:    "Time spent in ProduceSync waiting for Redpanda's acknowledgement (acks=all).",

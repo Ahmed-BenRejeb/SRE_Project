@@ -21,7 +21,7 @@
   --glow-1: #dfe9ff; --glow-2: #ffe9dc;
   /* one color per component, used everywhere: flow, tiles, charts, logs */
   --file: #5b6b8c; --sim: #257de0; --pool: #d6407f; --ingest: #f47230;
-  --kafka: #00a383; --trigger: #008a17; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
+  --kafka: #00a383; --trigger: #008a17; --ledger: #9a6400; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
   /* status, never used as a component color */
   --good: #0a9a20; --warn: #e09a00; --crit: #dc3c3d; --crit-soft: #fff4f4;
   --mono: "JetBrains Mono", ui-monospace, monospace;
@@ -33,7 +33,7 @@
   --text: #e9ebf5; --text-2: #9aa0bd; --text-3: #5f6684; --grid: #222740; --edge: #3a405c;
   --glow-1: #16224a; --glow-2: #2a1a20;
   --file: #8796b5; --sim: #338ced; --pool: #e24d8b; --ingest: #e76624;
-  --kafka: #00a888; --trigger: #0aac23; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
+  --kafka: #00a888; --trigger: #0aac23; --ledger: #d9a23a; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
   --good: #0aac23; --warn: #fbb315; --crit: #eb6263; --crit-soft: #2a1719;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
 }
@@ -228,6 +228,18 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       <b>Click a pod</b> to delete it (its controller replaces it: a Deployment with a new name, a StatefulSet with the same name, on the node that holds its disk).
       <b>kill -9</b> buttons kill the container under Kubernetes (crictl): the pod stays and the kubelet restarts it in place (↻ +1, exit 137).
       💾 = the pod has its own PersistentVolumeClaim. Each dashed box is a node (a k3d container on your laptop).</p>
+  </section>
+
+  <!-- ===== ledger report (T00.5) ===== -->
+  <section class="card" id="ledger-card" style="display:none">
+    <div class="card-head"><h2 style="margin:0">Ledger (T00.5): did every event arrive, exactly once?</h2>
+      <label class="hint" style="margin:0 0 0 auto">first event_id <input id="lg-start" type="number" value="0" min="0" style="width:110px"></label>
+      <label class="hint" style="margin:0">how many <input id="lg-count" type="number" value="100000" min="1" style="width:120px"></label>
+      <button id="lg-run">Run report</button></div>
+    <table id="lg-table" style="max-width:900px"></table>
+    <p class="hint" id="lg-note">Compares, event_id by event_id: the range you sent · how many times each id is in Kafka (consumer group <code>ledger</code>, reading message keys) ·
+      the trigger's seen list. Use the range of a sim run (start id and limit). <b>Settled</b> = nothing in flight, so the numbers are final.
+      Self-test: start ingest with <code>-fault-drop-every 100 -fault-dup-every 200</code>, send 100,000 events: the ledger must say exactly 1,000 lost before Kafka and 500 duplicated.</p>
   </section>
 
   <!-- ===== live spectrum from the trigger (step 8) ===== -->
@@ -525,6 +537,31 @@ async function pollSpectrum() {
   } catch { setText('spec-sum', 'trigger not running'); }
 }
 setInterval(pollSpectrum, 3000);
+
+/* ---------------- ledger report (T00.5) ---------------- */
+setInterval(() => { $('ledger-card').style.display = (pipe?.nodes || []).some(n => n.report_url) ? '' : 'none'; }, 1000);
+$('lg-run').onclick = async () => {
+  const n = (pipe?.nodes || []).find(n => n.report_url); if (!n) return;
+  const start = +$('lg-start').value, count = +$('lg-count').value;
+  $('lg-table').innerHTML = '<tr><td>asking the ledger…</td></tr>';
+  try {
+    const r = await (await fetch(`${n.report_url}?start=${start}&count=${count}`)).json();
+    if (r.error) throw new Error(r.error);
+    const bad = v => v > 0 ? 'color:var(--crit);font-weight:800' : 'color:var(--good);font-weight:800';
+    const rows = [
+      ['expected (event_ids sent)', r.expected, '', `ids ${fmt(start)} … ${fmt(start + count - 1)}`],
+      ['in Kafka (at least once)', r.in_kafka, '', ''],
+      ['LOST before Kafka', r.lost_before_kafka, bad(r.lost_before_kafka), r.lost_before_kafka ? 'e.g. ' + r.sample_lost_before_kafka.join(', ') : 'sender or ingest never stored them'],
+      ['ids duplicated in Kafka', r.duplicated_ids_in_kafka, r.duplicated_ids_in_kafka ? 'color:var(--warn);font-weight:800' : '', `${fmt(r.extra_copies_in_kafka)} extra copies (retries, replays)`],
+      ['counted by the trigger', r.counted_by_trigger, '', ''],
+      ['LOST after Kafka (not counted)', r.in_kafka_not_counted, bad(r.in_kafka_not_counted), r.in_kafka_not_counted ? 'e.g. ' + r.sample_in_kafka_not_counted.join(', ') : ''],
+      ['LOST end to end', r.lost_end_to_end, bad(r.lost_end_to_end), ''],
+      ['duplicates in the histogram', 0, bad(0), r.duplicates_removed_by_trigger != null ? `by construction: ${fmt(r.duplicates_removed_by_trigger)} removed by the trigger` : ''],
+    ];
+    $('lg-table').innerHTML = rows.map(([k, v, st, note]) => `<tr><td style="text-align:left">${k}</td><td style="${st}">${fmt(v)}</td><td style="text-align:left" class="hint">${note}</td></tr>`).join('') +
+      `<tr><td colspan="3" style="text-align:left;font-weight:700;color:var(${r.settled ? '--good' : '--warn'})">ledger lag ${fmt(r.ledger_lag)} · trigger lag ${r.trigger_lag == null ? '?' : fmt(r.trigger_lag)} · ${r.settled ? 'SETTLED: these numbers are final' : 'NOT settled: messages still in flight'}</td></tr>`;
+  } catch (e) { $('lg-table').innerHTML = `<tr><td style="color:var(--crit)">${e.message}: is the ledger (and the trigger) running?</td></tr>`; }
+};
 
 /* ---------------- Inside Kubernetes ---------------- */
 const esc = x => String(x).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -1203,6 +1240,12 @@ const CODE = {
   'tr.mexpose':    ['trigger: /metrics, gauges filled at scrape time', 'trigger/trigger.py', 'elif self.path == "/metrics":', 10],
   'k.sm':          ['ServiceMonitors: what Prometheus scrapes', 'deploy/observability/servicemonitors.yaml', 'apiVersion: monitoring.coreos.com/v1', 40],
   'k.mon':         ['ArgoCD app: kube-prometheus-stack values', 'deploy/apps/monitoring.yaml', 'spec:', 50],
+  'led.apply':     ['ledger: count each event_id from the message key', 'trigger/ledger.py', 'def apply(self, msgs)', 34],
+  'led.reconcile': ['ledger: compare the two books (pure numpy)', 'trigger/ledger.py', 'def reconcile(copies', 22],
+  'led.report':    ['ledger: one report (copy under lock, then network)', 'trigger/ledger.py', 'def report(start, count):', 16],
+  'led.hw':        ['ledger: only the main thread talks to Kafka (the deadlock we hit)', 'trigger/ledger.py', 'def refresh_hw():', 10],
+  'in.fault':      ['ingest: fault injection for testing the ledger', 'ingest/main.go', 'if s.dropEvery > 0', 7],
+  'tr.seen':       ['trigger: GET /seen (its seen list, packed)', 'trigger/trigger.py', 'elif self.path.split("?")[0] == "/seen":', 10],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1211,6 +1254,7 @@ const SLIDE_CODE = {
   s8: [['tr.loop', 'tr.apply', 'tr.parse', 'ph.pair'], ['tr.assign', 'tr.state', 'tr.loop'], ['tr.checkpoint', 'tr.state', 'tr.load'], ['tr.save'],
        ['tr.dedupe', 'tr.state'], ['tr.signals', 'tr.stop', 'tr.consumer'], ['cmp.main', 'ph.bins']],
   s9: [['df.trigger'], ['df.trigger', 'df.ingest'], ['co.redpanda'], ['co.trigger'], ['df.trigger', 'tr.signals']],
+  ledger: [['led.apply', 'led.reconcile', 'tr.seen', 'led.report'], ['in.fault', 'led.reconcile'], ['tr.metrics', 'in.metrics']],
   s12: [['in.metrics', 'in.mux', 'tr.mexpose'], ['in.metrics', 'tr.metrics'], ['k.sm', 'k.mon'], ['tr.metrics']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
@@ -1997,12 +2041,68 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  /* ---------- deck: T00.5, the ledger ---------- */
+  const stepL = [
+    { title: '1 · Reconcile like a bank: three books, compared id by id',
+      text: ['Matching <b>totals</b> can hide errors: 1 lost event + 1 duplicated event = the same total. A bank doesn\'t compare totals, it compares <b>every transaction</b>.',
+             'The ledger keeps three books for each event_id: was it <b>sent</b> (the run\'s range), how many times is it <b>in Kafka</b> (the ledger\'s own consumer group, reading message keys), was it <b>counted</b> (the trigger\'s seen list).',
+             'Each mismatch says <b>where</b> the problem is: 0 times in Kafka = lost before Kafka (sender, ingest). In Kafka but not counted = lost after Kafka (or the trigger is just behind: check lag). 2+ times = duplicated (harmless only because the trigger dedupes).',
+             'The report is only final when nothing is in flight: "settled" = ledger lag 0 and trigger lag 0.'],
+      draw(t) {
+        const T = t % 14, N = 20, cw = 50, x0 = 160, reveal = Math.min(N, Math.floor(T / 0.35));
+        const kafka = i => i === 5 || i === 12 ? 0 : i === 7 ? 2 : 1, counted = i => kafka(i) > 0 && i !== 15;
+        [['sent', 60], ['in Kafka', 140], ['counted', 220]].forEach(([l, y]) => tx(l, 140, y + 25, C('--text'), 13, 800, 'right'));
+        for (let i = 0; i < reveal; i++) {
+          const x = x0 + i * cw;
+          rr(x, 60, cw - 6, 40, 6, soft('--sim', 35), null); tx(String(i), x + (cw - 6) / 2, 85, C('--text'), 11, 700);
+          const k = kafka(i); rr(x, 140, cw - 6, 40, 6, k === 0 ? soft('--crit', 35) : k === 2 ? soft('--warn', 55) : soft('--kafka', 35), k === 0 ? C('--crit') : null, 1.5);
+          tx(k === 0 ? '0' : k === 2 ? '×2' : '1', x + (cw - 6) / 2, 165, C('--text'), 11, 700);
+          const c = counted(i); rr(x, 220, cw - 6, 40, 6, c ? soft('--good', 35) : soft('--crit', 35), c ? null : C('--crit'), 1.5); tx(c ? '✓' : '✗', x + (cw - 6) / 2, 245, C('--text'), 12, 800);
+        }
+        if (reveal >= N) status('ids 5, 12: lost BEFORE Kafka · id 15: lost AFTER Kafka · id 7: duplicated in Kafka, counted once', '--crit');
+        else status('comparing the three books, one event_id at a time…');
+      } },
+    { title: '2 · Testing the tester: inject faults whose size you know',
+      text: ['A checker that always says "all good" is useless, and you can\'t tell it apart from a working one unless you <b>feed it known errors</b>.',
+             'ingest has two test switches: <code>-fault-drop-every 100</code> answers 202 but never stores every 100th event (a silent-loss bug); <code>-fault-dup-every 200</code> stores every 200th event twice (like a retry after a lost reply).',
+             'They are deterministic (by event_id), so for 100,000 events the right answer is known in advance: exactly 1,000 lost before Kafka, exactly 500 duplicated.',
+             'Measured: the ledger reported exactly 1,000 lost (ids 0, 100, 200…) and 500 duplicated; the trigger removed exactly those 500 copies, and 0 were lost after Kafka.'],
+      draw(t) {
+        const T = t % 10, f = Math.min(1, T / 6);
+        box(40, 110, 230, 110, 'ingest', '--ingest', 'drop every 100 · dup every 200');
+        box(470, 110, 220, 110, 'Redpanda', '--kafka');
+        box(880, 110, 270, 110, 'ledger report', '--ledger');
+        arrow(272, 165, 468, 165, C('--ingest')); arrow(692, 165, 878, 165, C('--ledger'));
+        for (let k = 0; k < 14; k++) { const id = k * 50, ph = (T - k * 0.4); if (ph < 0 || ph > 1.2) continue; const g = ph / 1.2, drop = id % 100 === 0, dup = id % 200 === 1 || id % 200 === 50;
+          const x = drop ? lerp(272, 380, g) : lerp(272, 468, g), y = drop ? lerp(165, 280, g) : 165;
+          rr(x - 16, y - 11, 32, 22, 5, soft(drop ? '--crit' : '--sim', 60), null); tx(String(id), x, y + 4, C('--text'), 10, 700); }
+        tx('dropped ↓', 330, 300, C('--crit'), 12, 800);
+        const pred = [['lost before Kafka', 1000], ['duplicated in Kafka', 500], ['lost after Kafka', 0]];
+        pred.forEach(([l, v], i) => { tx(`${l}: ${Math.round(v * f).toLocaleString()}`, 1015, 250 + i * 22, C('--text'), 12, 700); });
+        if (T > 6) status('expected 1,000 / 500 / 0 → the ledger reported exactly 1,000 / 500 / 0 ✓', '--good');
+        else status('100,000 events through a deliberately broken ingest');
+      } },
+    { title: '3 · SLOs: turning the numbers into promises',
+      text: ['An <b>SLI</b> (service level indicator) is a measured number users care about; an <b>SLO</b> (objective) is the target for it over a window: "99% of events visible in the histogram within 2 s, over 28 days".',
+             'Our four candidates, all already measured: <b>completeness</b> (lost = 0, from the ledger), <b>freshness</b> (event age p99, from trigger_event_age_seconds), <b>ingest availability</b> (share of valid requests answered 202), <b>ingest latency</b> (p99 of POST /events).',
+             'The gap between 100% and the target is the <b>error budget</b>: what you may spend on deploys and experiments. When it runs out, you stop shipping and fix reliability. T13 turns these into burn-rate alerts.',
+             'The targets need reasons ("why 2 s, not 1 s?"): that\'s <code>design/slos.md</code>, drafted from our measurements for you to decide.'],
+      draw(t) {
+        const T = t % 10, rows = [['completeness', 'lost events = 0 per run', 'ledger report'], ['freshness', 'p99 event age < 2 s (steady load)', 'trigger_event_age_seconds'], ['availability', '≥ 99.9% of valid POSTs → 202', 'ingest_requests_total'], ['latency', 'p99 POST /events < 50 ms', 'ingest_request_duration_seconds']];
+        rows.forEach(([a, b, c], i) => { const y = 40 + i * 52, on = T > i * 0.8; rr(60, y, 1080, 44, 8, on ? C('--surface-2') : C('--grid'), C('--border'), 1);
+          if (on) { tx(a, 80, y + 27, C('--text'), 13, 800, 'left'); tx(b, 300, y + 27, C('--text'), 13, 600, 'left'); tx(c, 760, y + 27, C('--text-2'), 12, 600, 'left'); } });
+        if (T > 4) { const used = Math.min(0.62, (T - 4) / 8); rr(300, 270, 600, 22, 6, C('--grid'), null); rr(300, 270, 600 * used, 22, 6, soft('--warn', 70), null); tx(`error budget used: ${Math.round(used * 100)}%`, 600, 286, C('--text'), 12, 800); }
+        status('targets are proposals: you decide them in design/slos.md (with the reason for each number)');
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
     {id: 's9', label: 'Step 9 · containers', h2: 'Step 9: containers', slides: step9},
     {id: 'k8s', label: 'Steps 10–11 · Kubernetes', h2: 'Steps 10–11: Kubernetes and GitOps', slides: stepK},
     {id: 's12', label: 'Step 12 · metrics', h2: 'Step 12: Prometheus and Grafana', slides: step12},
+    {id: 'ledger', label: 'T00.5 · ledger', h2: 'T00.5: the ledger and SLOs', slides: stepL},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;

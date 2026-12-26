@@ -13,6 +13,7 @@
     "      mode: only active for this sender (python|d2).",
     "      histogram_url: GET returning {lo, hi, counts} (log bins): shown as the live spectrum panel,",
     "      code: keys of the CODE table in index.html: hovering the node shows that code, live from the repo,",
+    "      report_url: GET ?start=&count= returning a ledger reconciliation: shown in the Ledger panel,",
     "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N')."
   ],
   "nodes": [
@@ -221,6 +222,86 @@
       "col": 1,
       "row": 1,
       "builtin": "oha"
+    },
+    {
+      "id": "ledger",
+      "label": "ledger (T00.5)",
+      "color": "ledger",
+      "col": 5,
+      "row": 1,
+      "sub": "every event_id, every hop",
+      "process": {
+        "cmd": [
+          ".venv/bin/python",
+          "-u",
+          "ledger.py",
+          "serve"
+        ],
+        "cwd": "trigger"
+      },
+      "container": {
+        "cmd": [
+          "docker",
+          "compose",
+          "up",
+          "--build",
+          "--no-deps",
+          "--no-log-prefix",
+          "ledger"
+        ],
+        "stop_cmd": [
+          "docker",
+          "compose",
+          "stop",
+          "ledger"
+        ],
+        "kill_cmd": [
+          "docker",
+          "compose",
+          "kill",
+          "-s",
+          "SIGKILL",
+          "ledger"
+        ]
+      },
+      "stats_url": "http://localhost:8093/stats",
+      "report_url": "http://localhost:8093/report",
+      "primary": "distinct",
+      "code": [
+        "led.apply",
+        "led.reconcile",
+        "in.fault"
+      ],
+      "k8s": {
+        "stats_url": "http://{node}:30093/stats",
+        "report_url": "http://{node}:30093/report",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/ledger",
+            "--replicas=1"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/ledger",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=ledger"
+          ]
+        }
+      }
     }
   ],
   "edges": [
@@ -268,6 +349,12 @@
       "to": "trigger",
       "label": "group trigger",
       "rate": "trigger.messages"
+    },
+    {
+      "from": "redpanda",
+      "to": "ledger",
+      "label": "group ledger",
+      "rate": "ledger.messages"
     }
   ]
 }
