@@ -73,6 +73,7 @@ services:
       S3_ENDPOINT: http://minio:9000
       AWS_ACCESS_KEY_ID: tier0
       AWS_SECRET_ACCESS_KEY: tier0-lab-only
+      CATALOG_DSN: postgresql://tier0:tier0-lab-only@postgres:5432/tier0   # step 14
     depends_on:
       topics:
         condition: service_completed_successfully
@@ -114,7 +115,21 @@ services:
     volumes:
       - ./data:/app/data:ro              # the 2.2 GB ROOT file, read-only, not baked into the image
 
+  # Step 14: the catalog for the local lab (in k8s: a 2-instance CNPG cluster, deploy/catalog/).
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tier0
+      POSTGRES_PASSWORD: tier0-lab-only
+      POSTGRES_DB: tier0
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
 volumes:
+  postgres-data:
+    name: ${POSTGRES_VOLUME:-tier0-postgres}
   minio-data:
     name: ${MINIO_VOLUME:-tier0-minio}
   redpanda-data:

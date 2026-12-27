@@ -16,7 +16,8 @@
     "      report_url: GET ?start=&count= returning a ledger reconciliation: shown in the Ledger panel,",
     "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N').",
     "lake (step 13): the MinIO node's counters come from the trigger's GET /lake (files, rows, pending): the writer knows what it wrote and what is still waiting.",
-    "process.env: extra environment variables for that process (e.g. the trigger's MinIO keys)."
+    "process.env: extra environment variables for that process (e.g. the trigger's MinIO keys).",
+    "catalog (step 14): Start/Stop in k8s = CNPG hibernation (annotation); kill -9 = SIGKILL the current primary's postgres container."
   ],
   "nodes": [
     {
@@ -148,7 +149,9 @@
           "-u",
           "trigger.py",
           "--s3-endpoint",
-          "http://localhost:9000"
+          "http://localhost:9000",
+          "--catalog-dsn",
+          "postgresql://tier0:tier0-lab-only@localhost:5432/tier0"
         ],
         "cwd": "trigger",
         "env": {
@@ -380,6 +383,76 @@
           ]
         }
       }
+    },
+    {
+      "id": "catalog",
+      "label": "catalog · Postgres",
+      "color": "catalog",
+      "col": 6,
+      "row": 1,
+      "sub": "one row per file",
+      "process": {
+        "cmd": [
+          "docker",
+          "compose",
+          "up",
+          "--no-log-prefix",
+          "postgres"
+        ],
+        "stop_cmd": [
+          "docker",
+          "compose",
+          "stop",
+          "postgres"
+        ],
+        "kill_cmd": [
+          "docker",
+          "compose",
+          "kill",
+          "-s",
+          "SIGKILL",
+          "postgres"
+        ]
+      },
+      "stats_url": "http://localhost:8092/lake",
+      "primary": "committed",
+      "code": [
+        "cat.why",
+        "cat.upsert",
+        "tr.commit",
+        "k.cnpg"
+      ],
+      "k8s": {
+        "stats_url": "http://{node}:30092/lake",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "annotate",
+            "--overwrite",
+            "cluster/catalog",
+            "cnpg.io/hibernation=off"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "annotate",
+            "--overwrite",
+            "cluster/catalog",
+            "cnpg.io/hibernation=on"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "cnpg.io/cluster=catalog,cnpg.io/instanceRole=primary"
+          ]
+        }
+      }
     }
   ],
   "edges": [
@@ -437,8 +510,14 @@
     {
       "from": "trigger",
       "to": "minio",
-      "label": "PUT Parquet",
+      "label": "① PUT Parquet",
       "rate": "minio.rows"
+    },
+    {
+      "from": "trigger",
+      "to": "catalog",
+      "label": "② commit row",
+      "rate": "catalog.committed"
     }
   ]
 }

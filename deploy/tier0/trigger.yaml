@@ -44,6 +44,9 @@ spec:
               valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_ACCESS_KEY_ID}}
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_SECRET_ACCESS_KEY}}
+            # Step 14: the catalog. CNPG generated this Secret; `uri` points at catalog-rw (the primary).
+            - name: CATALOG_DSN
+              valueFrom: {secretKeyRef: {name: catalog-app, key: uri}}
           ports:
             - {name: http, containerPort: 8092}
           readinessProbe:

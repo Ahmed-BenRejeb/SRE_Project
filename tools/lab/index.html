@@ -21,7 +21,7 @@
   --glow-1: #dfe9ff; --glow-2: #ffe9dc;
   /* one color per component, used everywhere: flow, tiles, charts, logs */
   --file: #5b6b8c; --sim: #257de0; --pool: #d6407f; --ingest: #f47230;
-  --kafka: #00a383; --trigger: #008a17; --ledger: #9a6400; --lake: #b8326f; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
+  --kafka: #00a383; --trigger: #008a17; --ledger: #9a6400; --lake: #b8326f; --catalog: #2f6fb0; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
   /* status, never used as a component color */
   --good: #0a9a20; --warn: #e09a00; --crit: #dc3c3d; --crit-soft: #fff4f4;
   --mono: "JetBrains Mono", ui-monospace, monospace;
@@ -33,7 +33,7 @@
   --text: #e9ebf5; --text-2: #9aa0bd; --text-3: #5f6684; --grid: #222740; --edge: #3a405c;
   --glow-1: #16224a; --glow-2: #2a1a20;
   --file: #8796b5; --sim: #338ced; --pool: #e24d8b; --ingest: #e76624;
-  --kafka: #00a888; --trigger: #0aac23; --ledger: #d9a23a; --lake: #e86aa6; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
+  --kafka: #00a888; --trigger: #0aac23; --ledger: #d9a23a; --lake: #e86aa6; --catalog: #6aa8e8; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
   --good: #0aac23; --warn: #fbb315; --crit: #eb6263; --crit-soft: #2a1719;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
 }
@@ -148,6 +148,8 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 /* hover-to-see-code */
 [data-code] { cursor: help; }
+svg text.codeword { text-decoration: underline dotted; text-underline-offset: 3px; }
+svg text.codeword:hover { fill: var(--accent, #257de0); }
 .code-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 0; font-size: 12px; color: var(--text-2); }
 .code-chips button { font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-style: dashed; }
 .code-chips button.on { background: var(--text); color: var(--surface); border-style: solid; }
@@ -207,7 +209,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
       </div>
       <div class="zoombar" data-zoom="zw-flow"></div>
     </div>
-    <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
+    <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1572 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
     <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). The trigger reads them as consumer group <code>trigger</code>, skips duplicate event_ids, and builds the live spectrum below.</p>
   </div>
 
@@ -375,6 +377,9 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>Step 13 · the lake.</b> After a few minutes of events, run <code>just lake-check</code> (or <code>just lake-check-k8s</code>): files, rows, and the 4 checks. Why must "histogram(files) + histogram(pending)" equal the live histogram <i>bin by bin</i>, not just in total?</li>
         <li><b>Crash between PUT and checkpoint.</b> Run the trigger with <code>--fault-crash-after-put 3</code>: it dies right after writing part-3. Restart it normally. What does the log say about part-3, and does <code>lake-check</code> find a duplicate? What would happen if the file name had the time in it?</li>
         <li><b>MinIO down.</b> Stop MinIO while events flow. Watch the MinIO card: errors, pending rows, then "paused". Where is the backlog now (look at the topic view's lag)? Start MinIO again: how long does the first PUT take?</li>
+        <li><b>Step 14 · the catalog.</b> <code>just catalog-psql</code>, then <code>select seq, rows, writes, offsets from lake_files order by seq desc limit 5;</code>. Which row would have <code>writes = 2</code>, and what event made it?</li>
+        <li><b>Crash after the commit.</b> Run the trigger with <code>--fault-crash-after-commit 2</code>, restart it normally, then <code>just lake-check</code>. Why is "file + row exist but the checkpoint says 2" still safe?</li>
+        <li><b>Kill the primary.</b> In k8s: ☠ kill -9 on the catalog card (SIGKILLs the primary's postgres). Watch the pods: does CNPG fail over, or does the kubelet just restart the container first? Which pod has <code>cnpg.io/instanceRole=primary</code> afterwards? (The real version is ticket T6.)</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -668,11 +673,12 @@ function renderFlow() {
   }
   for (const n of pipe.nodes) {
     const q = geo[n.id], c = colorOf(n);
-    const g = el('g', {id: 'g-' + n.id, class: n.future ? 'future' : '', ...(n.code ? {'data-code': n.code.join(',')} : {})}, nodeLayer);
+    const g = el('g', {id: 'g-' + n.id, class: n.future ? 'future' : ''}, nodeLayer);
     el('rect', {id: 'r-' + n.id, class: 'nodebox', x: q.x, y: q.y, width: q.w, height: q.h, rx: 14,
                 fill: `color-mix(in srgb, ${c} 13%, var(--surface))`, stroke: c}, g);
     const compact = q.h < 80;
-    el('text', {class: 'title', x: q.cx, y: q.y + 22, 'text-anchor': 'middle'}, g, n.label);
+    // hover-code only on the node's name (dotted underline), not the whole box
+    el('text', {class: 'title' + (n.code ? ' codeword' : ''), x: q.cx, y: q.y + 22, 'text-anchor': 'middle', ...(n.code ? {'data-code': n.code.join(',')} : {})}, g, n.label);
     if (!compact) el('text', {class: 'big', id: 'v-' + n.id, x: q.cx, y: q.y + 50, 'text-anchor': 'middle'}, g, n.big || (n.future ? '' : '—'));
     el('text', {class: 'small', id: 's-' + n.id, x: q.cx, y: q.y + (compact ? 44 : 70), 'text-anchor': 'middle'}, g, n.future ? (n.sub || '') : (n.sub || ''));
     if (n.future) el('text', {class: 'small', x: q.cx, y: q.y + 88, 'text-anchor': 'middle'}, g, n.future);
@@ -1269,6 +1275,13 @@ const CODE = {
   'k.minio':       ['MinIO StatefulSet (pinned by digest, health probes, PVC)', 'deploy/minio/minio.yaml', 'kind: StatefulSet', 56],
   'k.trig.env':    ['trigger: S3 endpoint + keys from the Secret', 'deploy/tier0/trigger.yaml', '# Step 13: where to write', 8],
   'co.minio':      ['compose.yaml: MinIO for the local lab', 'compose.yaml', '  minio:', 15],
+  'cat.why':       ['catalog.py: why a catalog, and the 3-step commit', 'trigger/catalog.py', 'The catalog is the COMMIT POINT', 17],
+  'cat.schema':    ['catalog.py: the lake_files table', 'trigger/catalog.py', 'CREATE TABLE IF NOT EXISTS lake_files', 14],
+  'cat.upsert':    ['catalog.py: UPSERT = the commit (one connection per flush)', 'trigger/catalog.py', 'def upsert(self, row: dict)', 9],
+  'tr.commit':     ['trigger: ② commit the row between PUT and checkpoint', 'trigger/trigger.py', '# ② the commit point', 24],
+  'k.cnpg':        ['CNPG Cluster: 2 instances, async replication (T6 risk)', 'deploy/catalog/cluster.yaml', 'kind: Cluster', 26],
+  'k.cnpgop':      ['ArgoCD app: the CNPG operator (Helm chart)', 'deploy/apps/cnpg-operator.yaml', 'spec:', 22],
+  'lc.catalog':    ['lake_check.py: checks ⑤ ⑥ ⑦ against the catalog', 'trigger/lake_check.py', 'if args.catalog_dsn:', 22],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1280,6 +1293,7 @@ const SLIDE_CODE = {
   ledger: [['led.apply', 'led.reconcile', 'tr.seen', 'led.report'], ['in.fault', 'led.reconcile'], ['tr.metrics', 'in.metrics']],
   s12: [['in.metrics', 'in.mux', 'tr.mexpose'], ['in.metrics', 'tr.metrics'], ['k.sm', 'k.mon'], ['tr.metrics']],
   s13: [['lake.schema', 'lc.checks'], ['tr.flush', 'lake.why', 'lake.put', 'tr.lakestate'], ['tr.backp', 'tr.lakedue'], ['lc.checks', 'k.minio', 'k.trig.env']],
+  s14: [['cat.why', 'tr.commit', 'cat.upsert', 'cat.schema'], ['k.cnpg', 'k.cnpgop', 'cat.why'], ['lc.catalog', 'cat.schema']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2199,6 +2213,62 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  const step14 = [
+    { title: '1 · The catalog is the commit point: ① PUT, ② commit row, ③ checkpoint',
+      text: ['Step 13 wrote files, but how does a reader know which files are real? Listing the bucket can\'t tell an <b>orphan</b> (PUT done, checkpoint never happened) from a real file. On real S3, listing millions of objects is also slow and billed per request.',
+             'So each flush now has three steps: <b>① PUT</b> part-N to MinIO → <b>② UPSERT</b> row N into Postgres (<code>lake_files</code>) → <b>③ checkpoint</b> seq = N+1. A file <b>exists for readers</b> only once its row is committed.',
+             'Crash after ①: a file with no row, invisible; the restart overwrites it. Crash after ②: file and row exist, the checkpoint still says N. The restart rewrites file N <b>and</b> UPSERTs row N again (<code>writes = 2</code>). Same key, still no duplicate.',
+             'This is how Iceberg, Delta Lake and the Hive Metastore work: files are cheap and immutable, and an atomic commit in a small metadata store decides what is in the table.'],
+      draw(t) {
+        const T = t % 15;
+        box(30, 110, 190, 100, 'trigger', '--trigger', T < 9 ? 'flush part-2' : 'restart: seq = 2');
+        box(420, 14, 240, 78, 'MinIO', '--lake', 'part-0 part-1 part-2');
+        box(420, 108, 240, 78, 'catalog (Postgres)', '--catalog', T < 4 ? 'rows 0, 1' : T < 11 ? 'rows 0, 1, 2' : 'rows 0, 1, 2 (writes=2)');
+        box(420, 202, 240, 78, 'checkpoint', '--file', T < 13 ? 'seq = 2' : 'seq = 3');
+        const step = (n, y, col, lbl, on) => { if (!on) return; arrow(222, 160, 418, y, C(col)); tx(lbl, 320, y < 160 ? y + 22 : y - 8, C(col), 12, 800); };
+        step(1, 53, '--lake', '① PUT', T > 1 && T < 3 || T > 9 && T < 10.5);
+        step(2, 147, '--catalog', '② commit row', T > 3 && T < 5 || T > 10.5 && T < 12);
+        if (T > 5 && T < 9) tx('☠ crash before ③', 320, 262, C('--crit'), 14, 800);
+        step(3, 241, '--file', '③ checkpoint', T > 12.5);
+        rr(720, 40, 440, 260, 12, C('--surface-2'), C('--border'), 1);
+        tx('a reader (step 15) asks the catalog:', 940, 70, C('--text-2'), 12, 700);
+        tx('SELECT key FROM lake_files', 940, 100, C('--text'), 13, 800);
+        tx(T < 4 ? '→ part-0, part-1' : '→ part-0, part-1, part-2', 940, 130, C('--catalog'), 13, 800);
+        tx('never "list the bucket": an orphan has no row', 940, 180, C('--text-2'), 12, 600);
+        tx('so it can\'t be read by mistake', 940, 200, C('--text-2'), 12, 600);
+        status(T < 5 ? 'normal flush: ① then ② (the commit makes part-2 real)' : T < 9 ? 'crash after ②: file + row exist, checkpoint still says 2' : T < 13 ? 'restart: rewrite file 2, UPSERT row 2 (writes = 2): same keys, no duplicate' : '③ checkpoint seq = 3: consistent again', T >= 13 ? '--good' : undefined);
+      } },
+    { title: '2 · CloudNativePG: an operator, a primary, a replica',
+      text: ['An <b>operator</b> = a custom resource + a controller. You write a <code>Cluster</code> (instances: 2, storage 1Gi). The CNPG controller <b>reconciles</b>: it creates the pods, their PVCs, the Services and the Secret, and keeps watching.',
+             '<b>catalog-1</b> is the primary (reads and writes); <b>catalog-2</b> is a <b>streaming replica</b>: it replays the primary\'s WAL (write-ahead log) as it arrives. They run on different nodes (anti-affinity) and each has <b>its own disk</b>: Postgres replicates, the storage doesn\'t.',
+             'Services: <code>catalog-rw</code> always points at the primary (the trigger writes there), <code>catalog-ro</code> at replicas. If the primary dies, CNPG <b>promotes</b> the replica and moves -rw to it. The trigger opens a new connection per flush, so it just follows.',
+             'Replication is <b>asynchronous</b>: "committed" means on the primary\'s disk, not yet on the replica. A failover can lose the last commits: the checkpoint says part-N is done but row N is gone. That is the planted risk for <b>T6</b>: measure it there.'],
+      draw(t) {
+        const T = t % 14, dead = T > 8;
+        box(40, 120, 200, 90, 'Cluster "catalog"', '--oha', 'instances: 2');
+        box(330, 120, 150, 90, 'CNPG operator', '--oha', 'reconcile loop');
+        arrow(242, 165, 328, 165, C('--oha'));
+        box(600, 40, 230, 100, dead ? 'catalog-1 ☠' : 'catalog-1 · primary', dead ? '--crit' : '--catalog', 'node agent-0');
+        box(600, 200, 230, 100, T > 10 ? 'catalog-2 · PRIMARY' : 'catalog-2 · replica', '--catalog', 'node agent-1');
+        arrow(482, 150, 598, 90, C('--oha')); arrow(482, 180, 598, 240, C('--oha'));
+        if (!dead) { const f = (T * 0.8) % 1; arrow(715, 142, 715, 198, C('--catalog')); rr(700, 142 + f * 50, 30, 10, 3, soft('--warn', 80), null); tx('WAL', 760, 175, C('--text-2'), 11, 700); }
+        box(950, 110, 200, 110, 'catalog-rw', '--trigger', T > 10 ? '→ catalog-2' : '→ catalog-1');
+        arrow(948, 165, T > 10 ? 832 : 832, T > 10 ? 250 : 90, C('--trigger'));
+        status(T < 8 ? 'the primary streams its WAL to the replica (async: the replica may be a few ms behind)' : T < 10 ? 'primary dies: the operator notices…' : 'replica promoted, catalog-rw moved: the next flush connects to catalog-2', T > 10 ? '--good' : T > 8 ? '--crit' : undefined);
+      } },
+    { title: '3 · The proof, and what we measured',
+      text: ['<code>just lake-check-k8s</code> now runs <b>7 checks</b>: the 4 from step 13 plus: ⑤ the catalog has a row for every part 0…next-1 · ⑥ every row\'s rows/bytes equal the real object\'s (row count from the Parquet footer, size from S3) · ⑦ catalog rows add up to the checkpoint\'s rows.',
+             'Drill: crash right after committing row 2 → restart logged "overwrote part-00000002" and "catalog: row 2 rewritten (writes=2)" → 7/7 checks, MATCH.',
+             'Drill: Postgres stopped during a flush → "commit of part-00000004 failed, file left as an orphan, rows kept" → Postgres back → the same file rewritten and committed → MATCH.',
+             'Every row also records the Kafka offsets it came from, per partition (<code>offsets</code> column): any file can be traced back to the exact messages, and checked against the log.'],
+      draw(t) {
+        const T = t % 10, rows = [['① parts 0..next-1, no gap', 'bucket'], ['② no event_id in two files', 'bucket'], ['③ rows in files == checkpoint', 'bucket'], ['④ histograms equal, every bin', 'bucket + trigger'], ['⑤ a catalog row for every part', 'catalog'], ['⑥ row = object (rows, bytes)', 'catalog + bucket'], ['⑦ catalog rows == checkpoint', 'catalog']];
+        rows.forEach(([a, b], i) => { const y = 16 + i * 41, on = T > 0.6 + i * 0.7; rr(60, y, 1080, 35, 8, on ? soft(i > 3 ? '--catalog' : '--good', 18) : C('--grid'), C('--border'), 1);
+          tx(on ? '✓' : '…', 90, y + 23, on ? C('--good') : C('--text-3'), 15, 800); tx(a, 120, y + 23, C('--text'), 13, 800, 'left'); tx(b, 760, y + 23, C('--text-2'), 12, 600, 'left'); });
+        status(T > 6 ? 'MATCH: bucket, catalog and trigger agree' : 'checking…', T > 6 ? '--good' : undefined);
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
@@ -2207,6 +2277,7 @@ async function renderCode(el, keys, sel, pinned) {
     {id: 's12', label: 'Step 12 · metrics', h2: 'Step 12: Prometheus and Grafana', slides: step12},
     {id: 'ledger', label: 'T00.5 · ledger', h2: 'T00.5: the ledger and SLOs', slides: stepL},
     {id: 's13', label: 'Step 13 · Parquet lake', h2: 'Step 13: MinIO and Parquet, slowly', slides: step13},
+    {id: 's14', label: 'Step 14 · catalog', h2: 'Step 14: the Postgres catalog (CNPG), slowly', slides: step14},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;

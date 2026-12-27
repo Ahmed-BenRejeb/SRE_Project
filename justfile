@@ -97,7 +97,21 @@ compare-k8s:
 
 # Step 13: read every Parquet file in MinIO and check it against the trigger (4 checks, MATCH/MISMATCH)
 lake-check:
-    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
+        --catalog-dsn postgresql://tier0:tier0-lab-only@localhost:5432/tier0
 
 lake-check-k8s node="172.28.0.5":
-    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py --trigger http://{{node}}:30092 --s3-endpoint http://{{node}}:30910
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
+        --trigger http://{{node}}:30092 --s3-endpoint http://{{node}}:30910 \
+        --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0"
+
+# Step 14: psql into the catalog's primary (try: select seq, rows, writes from lake_files order by seq desc limit 5;)
+# (the primary is whichever pod CNPG labelled instanceRole=primary: after a failover it moves)
+catalog-psql:
+    #!/usr/bin/env bash
+    pod=$(kubectl --context k3d-dev -n tier0 get pod -l cnpg.io/cluster=catalog,cnpg.io/instanceRole=primary -o name)
+    echo "primary: $pod"
+    kubectl --context k3d-dev -n tier0 exec -it $pod -c postgres -- psql -U postgres tier0

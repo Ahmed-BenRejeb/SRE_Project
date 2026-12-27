@@ -1,0 +1,29 @@
+# Step 14. The CloudNativePG operator: a controller that turns a `Cluster` object (deploy/catalog/)
+# into Postgres pods, a primary and streaming replicas, Services (-rw / -ro / -r), Secrets, and that
+# does failover: if the primary dies it promotes a replica and moves the -rw Service to it.
+# Installed from its Helm chart, like kube-prometheus-stack.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cnpg-operator
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://cloudnative-pg.github.io/charts
+    chart: cloudnative-pg
+    targetRevision: 0.30.0           # operator 1.31.0. Pinned: an upgrade is a deliberate commit
+    helm:
+      releaseName: cnpg
+      valuesObject:
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {memory: 256Mi}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cnpg-system
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true         # the CRDs are too big for client-side apply (256 KB annotation limit)

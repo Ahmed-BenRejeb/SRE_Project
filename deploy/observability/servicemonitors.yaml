@@ -55,3 +55,16 @@ spec:
     matchLabels: {app: minio}
   endpoints:
     - {port: s3, path: /minio/v2/metrics/cluster, interval: 15s}
+---
+# Step 14. CNPG instances serve Postgres metrics on port "metrics" (9187): replication lag,
+# transactions, connections, WAL. A PodMonitor (not a ServiceMonitor) because every instance must
+# be scraped, primary and replica, and no single Service selects exactly those ports.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: catalog
+spec:
+  selector:
+    matchLabels: {cnpg.io/cluster: catalog}
+  podMetricsEndpoints:
+    - {port: metrics, interval: 15s}

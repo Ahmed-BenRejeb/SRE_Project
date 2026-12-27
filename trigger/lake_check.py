@@ -9,6 +9,11 @@ buys you) and checks, against the trigger's live /lake and /histogram:
   4. histogram(masses in files) + histogram(pending rows) == live histogram, in every one of the
      2,999 bins (pairs outside 0.25-300 GeV are in the files but in no bin: why we compare bins)
 
+Step 14, with --catalog-dsn: the catalog (Postgres) is the commit point, so also check that
+  5. the catalog has exactly one row for each part 0..next_part-1, nothing missing
+  6. each row's rows/bytes equal the real object's (row count from the Parquet footer, size from S3)
+  7. catalog rows add up to the checkpoint's rows
+
 Usage:  uv run lake_check.py [--trigger http://localhost:8092] [--s3-endpoint http://localhost:9000]
 Credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (the justfile sets the lab's).
 """
@@ -38,6 +43,7 @@ def main() -> int:
     ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT", "http://localhost:9000"))
     ap.add_argument("--s3-bucket", default="tier0")
     ap.add_argument("--s3-prefix", default="dimuons")
+    ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""))
     args = ap.parse_args()
 
     # The trigger first, the bucket second: a file written in between has part >= next_part and is
@@ -54,9 +60,10 @@ def main() -> int:
     committed = [(s, i) for s, i in zip(seqs, infos) if s < st["next_part"]]
     orphans = [s for s in seqs if s >= st["next_part"]]   # written, but its checkpoint never happened (yet)
 
-    ids, masses = [], []
-    for _, info in committed:
+    ids, masses, real = [], [], {}     # real: seq -> (rows, bytes) as found in the bucket
+    for s, info in committed:
         tb = lake.read(info.path, columns=["event_id", "mass"])
+        real[s] = (tb.num_rows, info.size)
         ids.append(tb.column("event_id").to_numpy())
         masses.append(tb.column("mass").to_numpy())
     ids = np.concatenate(ids) if ids else np.empty(0, np.int64)
@@ -92,6 +99,26 @@ def main() -> int:
     else:   # pairs from before the lake are in the live histogram only: we can just check no bin is short
         check("histogram(files) + histogram(pending) <= live histogram, every bin", (diff >= 0).all(),
               f"{int(diff.sum()):,} pairs in the histogram from before the lake, {int((diff < 0).sum())} bins short")
+
+    if args.catalog_dsn:
+        import catalog as cataloglib
+        rows = cataloglib.Catalog(args.catalog_dsn).files()
+        cat = {r["seq"]: r for r in rows if r["seq"] < st["next_part"]}
+        ahead = [r["seq"] for r in rows if r["seq"] >= st["next_part"]]   # committed, checkpoint not yet
+        rewritten = [r["seq"] for r in rows if r["writes"] > 1]
+        print(f"catalog: {len(cat)} rows below next_part, {sum(r['rows'] for r in cat.values()):,} rows of data"
+              + (f"; rows ahead of the checkpoint: {ahead}" if ahead else "")
+              + (f"; rewritten after a crash: {rewritten}" if rewritten else ""))
+        miss = sorted(set(range(st["next_part"])) - set(cat))
+        check("catalog has a row for every part 0..next_part-1", not miss, f"missing rows: {miss[:10]}" if miss else "")
+        bad = [s for s, r in cat.items() if real.get(s) != (r["rows"], r["bytes"])]
+        check("each catalog row matches its object (rows, bytes)", not bad,
+              f"differ: {[(s, (cat[s]['rows'], cat[s]['bytes']), real.get(s)) for s in bad[:3]]}" if bad else "")
+        n = sum(r["rows"] for r in cat.values())
+        check("catalog rows == rows in checkpoint", n == st["rows"], f"{n:,} vs {st['rows']:,}")
+        unlisted = sorted(set(real) - set(cat))
+        if unlisted:
+            print(f"note: files without a catalog row (orphans, invisible to readers): {unlisted}")
     print("MATCH" if ok else "MISMATCH")
     return 0 if ok else 1
 

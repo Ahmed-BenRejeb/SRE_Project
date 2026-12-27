@@ -6,6 +6,8 @@
     every --png-every s:         histogram ──► docs/img/dimuon_live.png
     step 13, with --s3-endpoint: each selected pair also becomes a row ──► Parquet file in MinIO,
                                  written at a checkpoint, BEFORE the checkpoint that forgets the rows
+    step 14, with --catalog-dsn: after the PUT, one row per file is committed to Postgres (the
+                                 catalog). That commit is what makes a file count. Then the checkpoint.
 
 Recovery: the checkpoint file is the source of truth for offsets, not Kafka's committed offsets.
 State and the offsets it covers are written together, in one atomic rename, so after a crash we
@@ -34,11 +36,14 @@ from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartiti
 from prometheus_client import (CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, disable_created_metrics,
                                generate_latest)
 
+import catalog as cataloglib
 import lake as lakelib
 from physics import BINS, MUON_MASS, pair_mass
 from plotting import save_plot
 
 ROOT = Path(__file__).resolve().parent.parent
+# What a failed catalog commit can raise: Postgres errors (down, failover, auth) or socket errors.
+psycopg_errors = (cataloglib.psycopg.Error, OSError)
 N_EVENTS = 61_540_413  # entries in the ROOT file; event_id is the entry number, so ids are < this
 
 
@@ -78,6 +83,9 @@ M_LAKE_PUT = Histogram("trigger_lake_put_duration_seconds", "Time to build and P
 M_LAKE_ERR = Counter("trigger_lake_errors", "Parquet PUTs that failed (rows kept, retried next checkpoint)")
 M_LAKE_OVERWRITE = Counter("trigger_lake_overwrites",
                            "PUTs that replaced an existing part file: an orphan left by a crash before its checkpoint")
+M_CAT = Histogram("trigger_catalog_commit_duration_seconds", "Time to connect + UPSERT one catalog row",
+                  buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5))
+M_CAT_ERR = Counter("trigger_catalog_errors", "Catalog commits that failed (file left as an orphan, retried)")
 G_LAKE = Gauge("trigger_lake_state", "Lake totals in the checkpoint (files, rows, bytes, pending_rows)", ["what"])
 
 
@@ -236,6 +244,11 @@ def main():
                     help="stop reading Kafka (pause) while this many rows wait for a file: MinIO down = backpressure")
     ap.add_argument("--fault-crash-after-put", type=int, default=-1, metavar="SEQ",
                     help="drill: kill -9 ourselves right after writing part-SEQ for the first time, before the checkpoint")
+    # Step 14: the catalog (Postgres). Off unless a DSN is given; only used together with the lake.
+    ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""),
+                    help="e.g. postgresql://tier0:...@catalog-rw:5432/tier0")
+    ap.add_argument("--fault-crash-after-commit", type=int, default=-1, metavar="SEQ",
+                    help="drill: kill -9 ourselves right after committing part-SEQ's catalog row, before the checkpoint")
     args = ap.parse_args()
 
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
@@ -250,11 +263,12 @@ def main():
         log("no checkpoint: starting from the beginning of the topic")
     restored = dict(state.offsets)
 
-    lake = None
+    lake = catalog = None
     if args.s3_endpoint:
         # No waiting for MinIO here: k8s gives no start order, and "MinIO not up yet" is the same
         # situation as "MinIO died": keep counting, keep the rows, PUT when it answers.
         lake = lakelib.Lake(args.s3_endpoint, args.s3_bucket, args.s3_prefix)
+        catalog = cataloglib.Catalog(args.catalog_dsn) if args.catalog_dsn else None
         log(f"lake: s3://{args.s3_bucket}/{args.s3_prefix}/ next part {state.lake['seq']:08d}, "
             f"{state.pending_rows:,} rows pending from the checkpoint")
 
@@ -289,7 +303,8 @@ def main():
 
     lock = threading.Lock()
     info = dict(checkpoints=0, last_checkpoint_ns=0, checkpoint_ms=0.0, pngs=0,
-                lake_errors=0, lake_overwrites=0, lake_put_ms=0.0, lake_paused=False, lake_bucket_ok=False)
+                lake_errors=0, lake_overwrites=0, lake_put_ms=0.0, lake_paused=False, lake_bucket_ok=False,
+                cat_errors=0, cat_ms=0.0, cat_rewrites=0)
     started_ns = time.time_ns()
 
     class Handler(BaseHTTPRequestHandler):
@@ -371,6 +386,9 @@ def main():
         return dict(files=L["files"], rows=L["rows"], pending=state.pending_rows, bytes=L["bytes"],
                     next_part=L["seq"], missing=L["missing"], enabled=bool(lake), paused=info["lake_paused"],
                     errors=info["lake_errors"], overwrites=info["lake_overwrites"], put_ms=info["lake_put_ms"],
+                    catalog=bool(catalog), committed=L["files"] if catalog else 0,   # files the catalog knows
+                    catalog_errors=info["cat_errors"], catalog_ms=info["cat_ms"],
+                    catalog_rewrites=info["cat_rewrites"],
                     # the invariant lake_check.py proves against the bucket itself:
                     check=L["rows"] + state.pending_rows + L["missing"] == state.c["selected"])
 
@@ -399,11 +417,31 @@ def main():
         if existed:
             M_LAKE_OVERWRITE.inc()
             info["lake_overwrites"] += 1
-            log(f"lake: overwrote part-{seq:08d}: an orphan from a crash before its checkpoint")
+            log(f"lake: overwrote part-{seq:08d}: an orphan (left by a crash, or by a failed catalog commit)")
         log(f"lake: wrote part-{seq:08d} ({len(rows['mass']):,} rows, {nbytes / 1e6:.2f} MB) in {dt * 1000:.0f} ms")
         if seq == args.fault_crash_after_put and not existed:
             log(f"FAULT: kill -9 after PUT part-{seq:08d}, before its checkpoint")
             os._exit(137)
+        if catalog:
+            # ② the commit point. If this fails, the file we just PUT is an orphan: no row = it does
+            # not exist for readers. Keep the rows; the next try PUTs the same name and commits again.
+            t = time.perf_counter()
+            try:
+                writes = catalog.upsert(cataloglib.describe(seq, lakelib.key_for(lake.prefix, seq), rows, nbytes))
+            except psycopg_errors as e:
+                M_CAT_ERR.inc()
+                info["cat_errors"] += 1
+                log(f"catalog: commit of part-{seq:08d} failed, file left as an orphan, rows kept: {e}")
+                return False
+            dt = time.perf_counter() - t
+            M_CAT.observe(dt)
+            info["cat_ms"] = round(dt * 1000, 1)
+            if writes > 1:
+                info["cat_rewrites"] += 1
+                log(f"catalog: row {seq} rewritten (writes={writes}): we crashed after committing it last time")
+            if seq == args.fault_crash_after_commit and writes == 1:
+                log(f"FAULT: kill -9 after committing catalog row {seq}, before the checkpoint")
+                os._exit(137)
         with lock:
             L = state.lake
             L.update(seq=seq + 1, files=L["files"] + 1, rows=L["rows"] + len(rows["mass"]),
