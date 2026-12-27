@@ -45,7 +45,8 @@ def main() -> int:
     ap.add_argument("--trigger", default="http://localhost:8092")
     ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT", "http://localhost:9000"))
     ap.add_argument("--s3-bucket", default="tier0")
-    ap.add_argument("--s3-prefix", default="dimuons")
+    ap.add_argument("--s3-prefix", default=os.environ.get("S3_PREFIX", "dimuons"))
+    ap.add_argument("--catalog-table", default=os.environ.get("CATALOG_TABLE", "lake_files"))
     ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""))
     ap.add_argument("--api", default="", help="e.g. http://localhost:8094 (step 15)")
     args = ap.parse_args()
@@ -108,7 +109,7 @@ def main() -> int:
 
     if args.catalog_dsn:
         import catalog as cataloglib
-        rows = cataloglib.Catalog(args.catalog_dsn).files()
+        rows = cataloglib.Catalog(args.catalog_dsn, args.catalog_table).files()
         cat = {r["seq"]: r for r in rows if r["seq"] < st["next_part"]}
         ahead = [r["seq"] for r in rows if r["seq"] >= st["next_part"]]   # committed, checkpoint not yet
         rewritten = [r["seq"] for r in rows if r["writes"] > 1]

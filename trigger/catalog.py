@@ -21,9 +21,10 @@ import json
 
 import numpy as np
 import psycopg
+from psycopg import sql
 
 SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS lake_files (
+CREATE TABLE IF NOT EXISTS {table} (
     seq          integer     PRIMARY KEY,          -- part number = the file's identity
     key          text        NOT NULL UNIQUE,      -- dimuons/part-00000042.parquet
     rows         integer     NOT NULL,
@@ -32,20 +33,20 @@ CREATE TABLE IF NOT EXISTS lake_files (
     max_event_id bigint      NOT NULL,
     min_mass     real        NOT NULL,             -- lets a query skip files: "mass 80-100 GeV?"
     max_mass     real        NOT NULL,
-    offsets      jsonb       NOT NULL,             -- {"0": [first, last], ...}: where in Kafka it came from
+    offsets      jsonb       NOT NULL,             -- {{"0": [first, last], ...}}: where in Kafka it came from ({{ }} = a literal brace in sql.SQL)
     written_at   timestamptz NOT NULL DEFAULT now(),
     writes       integer     NOT NULL DEFAULT 1    -- > 1: rewritten after a crash before its checkpoint
 );
 """
 
 UPSERT_SQL = """
-INSERT INTO lake_files (seq, key, rows, bytes, min_event_id, max_event_id, min_mass, max_mass, offsets)
+INSERT INTO {table} (seq, key, rows, bytes, min_event_id, max_event_id, min_mass, max_mass, offsets)
 VALUES (%(seq)s, %(key)s, %(rows)s, %(bytes)s, %(min_event_id)s, %(max_event_id)s, %(min_mass)s, %(max_mass)s, %(offsets)s)
 ON CONFLICT (seq) DO UPDATE SET
     key = EXCLUDED.key, rows = EXCLUDED.rows, bytes = EXCLUDED.bytes,
     min_event_id = EXCLUDED.min_event_id, max_event_id = EXCLUDED.max_event_id,
     min_mass = EXCLUDED.min_mass, max_mass = EXCLUDED.max_mass, offsets = EXCLUDED.offsets,
-    written_at = now(), writes = lake_files.writes + 1
+    written_at = now(), writes = {table}.writes + 1
 RETURNING writes
 """
 
@@ -63,9 +64,16 @@ def describe(seq: int, key: str, rows: dict, nbytes: int) -> dict:
 
 
 class Catalog:
-    def __init__(self, dsn: str):
-        self.dsn = dsn
+    """table: lake_files for the real pipeline; step 16's dev copy (Tilt) uses lake_files_dev, so
+    the two can share one Postgres without ever touching each other's rows."""
+
+    def __init__(self, dsn: str, table: str = "lake_files"):
+        self.dsn, self.table = dsn, table
         self.ready = False
+
+    def _sql(self, template: str) -> sql.Composed:
+        # sql.Identifier quotes the name safely: a table name can't be a query parameter (%s)
+        return sql.SQL(template).format(table=sql.Identifier(self.table))
 
     def _connect(self):
         # connect_timeout: fail fast (the trigger keeps the rows and retries at the next checkpoint)
@@ -76,16 +84,16 @@ class Catalog:
         The transaction COMMIT is the moment the file starts to exist for readers."""
         with self._connect() as conn:            # `with`: commit on success, rollback on error, then close
             if not self.ready:
-                conn.execute(SCHEMA_SQL)
+                conn.execute(self._sql(SCHEMA_SQL))
                 self.ready = True
-            return conn.execute(UPSERT_SQL, row).fetchone()[0]
+            return conn.execute(self._sql(UPSERT_SQL), row).fetchone()[0]
 
     def files(self, below: int | None = None) -> list[dict]:
         """All committed files (optionally only seq < below), in order."""
         with self._connect() as conn:
-            conn.execute(SCHEMA_SQL)
-            cur = conn.execute("SELECT seq, key, rows, bytes, writes FROM lake_files "
-                               + ("WHERE seq < %s " if below is not None else "") + "ORDER BY seq",
+            conn.execute(self._sql(SCHEMA_SQL))
+            cur = conn.execute(self._sql("SELECT seq, key, rows, bytes, writes FROM {table} "
+                                         + ("WHERE seq < %s " if below is not None else "") + "ORDER BY seq"),
                                (below,) if below is not None else ())
             cols = [d.name for d in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]

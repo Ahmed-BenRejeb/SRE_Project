@@ -1,0 +1,90 @@
+# Step 16: the DEV copy of the pipeline, run by Tilt (`just dev`). NOT managed by ArgoCD: no app in
+# deploy/apps/ points here, so ArgoCD never reverts what Tilt does, and Tilt never touches tier0.
+#
+#   tier0-dev:  ingest-dev ──► topic raw-events-dev ──► trigger-dev ──► s3://tier0/dev-dimuons/
+#                                                              └──────► table lake_files_dev
+#               api-dev reads lake_files_dev + dev-dimuons (Redis keys carry the table name)
+#   shared with tier0 (by full DNS name): Redpanda, MinIO, the CNPG catalog, Redis
+#
+# Images (tier0-*-dev) are built by Tilt and pushed to the cluster registry; Tilt rewrites the
+# image names below to the tags it built.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tier0-dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ingest-dev, namespace: tier0-dev, labels: {app: ingest-dev}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: ingest-dev}}
+  template:
+    metadata: {labels: {app: ingest-dev}}
+    spec:
+      initContainers:
+        - name: create-topic
+          image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+          command: ["sh", "-c"]
+          args:
+            - until rpk topic create raw-events-dev -p 3 -X brokers=redpanda.tier0.svc.cluster.local:9092 ||
+                    rpk topic describe raw-events-dev -X brokers=redpanda.tier0.svc.cluster.local:9092 >/dev/null;
+              do echo "waiting for redpanda"; sleep 2; done
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 128Mi}}
+      containers:
+        - name: ingest
+          image: tier0-ingest-dev
+          args: ["-addr", ":8090", "-brokers", "redpanda.tier0.svc.cluster.local:9092", "-topic", "raw-events-dev"]
+          ports: [{name: http, containerPort: 8090}]
+          resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {memory: 128Mi}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: trigger-dev, namespace: tier0-dev, labels: {app: trigger-dev}}
+spec:
+  serviceName: trigger-dev
+  replicas: 1
+  selector: {matchLabels: {app: trigger-dev}}
+  template:
+    metadata: {labels: {app: trigger-dev}}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: trigger
+          image: tier0-trigger-dev           # its command (python trigger.py ...) is set in the Tiltfile
+          env:
+            - {name: S3_ENDPOINT, value: "http://minio.tier0.svc.cluster.local:9000"}
+            - {name: S3_PREFIX, value: dev-dimuons}
+            - {name: CATALOG_TABLE, value: lake_files_dev}
+            - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_ACCESS_KEY_ID}}}
+            - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_SECRET_ACCESS_KEY}}}
+            - {name: CATALOG_DSN, valueFrom: {secretKeyRef: {name: catalog-app, key: uri}}}   # host catalog-rw.tier0
+          ports: [{name: http, containerPort: 8092}]
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 640Mi}}
+          volumeMounts: [{name: state, mountPath: /state}]
+  volumeClaimTemplates:
+    - metadata: {name: state}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 256Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api-dev, namespace: tier0-dev, labels: {app: api-dev}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: api-dev}}
+  template:
+    metadata: {labels: {app: api-dev}}
+    spec:
+      containers:
+        - name: api
+          image: tier0-api-dev
+          env:
+            - {name: S3_ENDPOINT, value: "http://minio.tier0.svc.cluster.local:9000"}
+            - {name: S3_PREFIX, value: dev-dimuons}
+            - {name: CATALOG_TABLE, value: lake_files_dev}
+            - {name: REDIS_URL, value: "redis://redis.tier0.svc.cluster.local:6379/0"}
+            - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_ACCESS_KEY_ID}}}
+            - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: minio-creds, key: AWS_SECRET_ACCESS_KEY}}}
+            - {name: CATALOG_DSN, valueFrom: {secretKeyRef: {name: catalog-app, key: uri}}}
+          ports: [{name: http, containerPort: 8094}]
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 384Mi}}

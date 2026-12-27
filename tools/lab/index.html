@@ -387,6 +387,8 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
         <li><b>Step 15 · query the lake.</b> In the spectrum card: "Query the lake" with min pt 0, twice. Compare the ms and the cache hits/misses. Now min pt 20: which peaks survive, and why does the J/ψ almost vanish while the Z stays?</li>
         <li><b>Redis down.</b> Stop Redis (its card), query again: what happens to the ms and to the counts? Start it again: why is the first query still slow?</li>
         <li><b>Kill an API pod.</b> ☠ kill -9 on the query API card while you query every second: do any queries fail? (2 replicas behind one Service.) Then stop the catalog's replica: what does the API answer, and why (catalog-ro)?</li>
+        <li><b>Step 16 · Tilt.</b> <code>just dev</code>, open <a href="http://localhost:10350" target="_blank">localhost:10350</a>. Click "send-20k-events", then "lake-check-dev". Now change the <code>/healthz</code> answer in <code>api.py</code> and save: how long until <code>curl localhost:18094/healthz</code> shows it? Why was there no image build?</li>
+        <li><b>Tilt restarts are kill -9s.</b> Add a comment to <code>trigger.py</code> and save, then look at trigger-dev's log in Tilt: is there a "stopping: final checkpoint" line? Why is losing up to 5 s of state harmless here? (<code>just dev-down</code> when done.)</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -1317,6 +1319,10 @@ const CODE = {
   'lc.api':        ['lake_check.py: check 8, the API vs the files', 'trigger/lake_check.py', 'if api:', 9],
   'k.api':         ['api Deployment (2 replicas, reads the replica)', 'deploy/tier0/api.yaml', 'kind: Deployment', 50],
   'k.redis':       ['Redis as a cache: no disk, LRU, 64 MB', 'deploy/tier0/redis.yaml', 'kind: Deployment', 26],
+  'tilt.file':     ['Tiltfile: images, live_update, port forwards, buttons', 'Tiltfile', 'allow_k8s_contexts', 40],
+  'tilt.secrets':  ['Tiltfile: copy the Secrets into tier0-dev', 'Tiltfile', 'COPY_SECRET = ', 10],
+  'k.dev':         ['deploy/dev: the dev copy (not in ArgoCD)', 'deploy/dev/dev.yaml', '# Step 16', 14],
+  'cat.table':     ['catalog.py: the table name is configurable (dev vs prod)', 'trigger/catalog.py', 'class Catalog:', 12],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1330,6 +1336,7 @@ const SLIDE_CODE = {
   s13: [['lake.schema', 'lc.checks'], ['tr.flush', 'lake.why', 'lake.put', 'tr.lakestate'], ['tr.backp', 'tr.lakedue'], ['lc.checks', 'k.minio', 'k.trig.env']],
   s14: [['cat.why', 'tr.commit', 'cat.upsert', 'cat.schema'], ['k.cnpg', 'k.cnpgop', 'cat.why'], ['lc.catalog', 'cat.schema']],
   s15: [['api.flow', 'api.filehist', 'api.cut', 'k.api'], ['api.why', 'k.redis'], ['lake.f64', 'lc.api']],
+  s16: [['tilt.file'], ['k.dev', 'tilt.secrets', 'cat.table']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2358,6 +2365,42 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  const step16 = [
+    { title: '1 · Two loops: GitOps for the real thing, Tilt for editing',
+      text: ['The <b>GitOps loop</b> (steps 11–15): docker build → push → edit the tag in git → commit → push → ArgoCD notices (up to 3 min) → rolling update. Every change is reviewed, versioned, reproducible. And it takes minutes, plus a commit per typo.',
+             'The <b>Tilt loop</b>: save the file → Tilt copies it <b>into the running container</b> (<code>live_update</code> / <code>sync</code>) → the process restarts. No image build, no push, no commit.',
+             'Measured: edit <code>api.py</code> → new code answering in the cluster in <b>2.6 s</b>; edit <code>trigger.py</code> → trigger restarted from its checkpoint in <b>~10 s</b> (it imports numpy, pyarrow, matplotlib). The very first <code>tilt up</code>: ~220 s (3 images built from scratch).',
+             'Go (ingest) has no live update: a compiled binary needs a build, ~10 s with the layer cache. A dependency change (<code>pyproject.toml</code>, <code>uv.lock</code>) also falls back to a full image build.'],
+      draw(t) {
+        const T = t % 12;
+        const steps = [['build', 40], ['push', 190], ['tag in git', 340], ['commit + push', 490], ['ArgoCD sync ≤3 min', 660], ['rollout', 860]];
+        tx('GitOps loop (tier0)', 40, 40, C('--text'), 13, 800, 'left');
+        steps.forEach(([l, x], i) => { const on = T > i * 0.9; rr(x, 55, 140, 46, 8, on ? soft('--oha', 40) : C('--grid'), null); tx(l, x + 70, 83, C('--text'), 12, 700); if (i) arrow(x - 10, 78, x - 2, 78, C('--text-3')); });
+        tx('minutes', 1060, 83, C('--text-2'), 13, 800, 'left');
+        tx('Tilt loop (tier0-dev)', 40, 170, C('--text'), 13, 800, 'left');
+        const k = Math.floor((T * 2) % 3);
+        [['save file', 40], ['sync into container', 230], ['restart process', 420]].forEach(([l, x], i) => { rr(x, 185, 170, 46, 8, i === k ? soft('--trigger', 55) : soft('--trigger', 20), null); tx(l, x + 85, 213, C('--text'), 12, 700); if (i) arrow(x - 18, 208, x - 2, 208, C('--trigger')); });
+        tx('2.6 s (api) · ~10 s (trigger)', 620, 213, C('--trigger'), 13, 800, 'left');
+        status('Tilt for the inner loop (try things), GitOps for what runs for real (reviewed, reproducible)');
+      } },
+    { title: '2 · A dev copy that can\'t hurt the real pipeline',
+      text: ['ArgoCD\'s <b>selfHeal</b> would revert anything Tilt changed in <code>tier0</code>. So Tilt deploys to its <b>own namespace, tier0-dev</b>, from <code>deploy/dev/</code>, which no ArgoCD app points at.',
+             'It <b>shares the heavy infrastructure</b> (Redpanda, MinIO, the CNPG catalog, Redis) by full DNS name, e.g. <code>redpanda.tier0.svc.cluster.local</code>, but has <b>its own names</b> in each: topic <code>raw-events-dev</code>, group <code>trigger-dev</code>, S3 prefix <code>dev-dimuons/</code>, table <code>lake_files_dev</code>, Redis keys <code>h1:lake_files_dev:…</code>.',
+             'Secrets are per namespace: a pod can\'t read <code>tier0</code>\'s. The Tiltfile <b>copies</b> minio-creds and catalog-app into tier0-dev (and Tilt redacts their values from its logs).',
+             '<code>allow_k8s_contexts(\'k3d-dev\')</code>: Tilt refuses to run against any other cluster. Measured: the dev lake passed all 8 checks (2 files, 7,919 rows) while the real lake was being rebuilt next to it, untouched.'],
+      draw(t) {
+        const T = t % 10;
+        rr(30, 30, 520, 270, 14, soft('--oha', 10), C('--oha'), 1.5); tx('namespace tier0 (ArgoCD, git)', 290, 55, C('--text'), 13, 800);
+        rr(650, 30, 520, 270, 14, soft('--trigger', 10), C('--trigger'), 1.5); tx('namespace tier0-dev (Tilt)', 910, 55, C('--text'), 13, 800);
+        box(60, 80, 200, 60, 'trigger · api', '--trigger', 'raw-events · lake_files'); box(320, 80, 200, 60, 'ingest', '--ingest', 'NodePort 30090');
+        box(680, 80, 200, 60, 'trigger-dev · api-dev', '--trigger', 'raw-events-dev · lake_files_dev'); box(940, 80, 200, 60, 'ingest-dev', '--ingest', 'localhost:18090');
+        box(370, 200, 460, 80, 'shared: Redpanda · MinIO · catalog · Redis', '--kafka', 'different topic / prefix / table / key in each');
+        arrow(160, 142, 450, 198, C('--text-3')); arrow(780, 142, 750, 198, C('--text-3'));
+        if (T > 5) { tx('ArgoCD selfHeal never sees tier0-dev', 910, 175, C('--good'), 12, 800); }
+        status('same cluster, same infra, separate names: a dev bug writes into the dev lake only', T > 5 ? '--good' : undefined);
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
@@ -2368,6 +2411,7 @@ async function renderCode(el, keys, sel, pinned) {
     {id: 's13', label: 'Step 13 · Parquet lake', h2: 'Step 13: MinIO and Parquet, slowly', slides: step13},
     {id: 's14', label: 'Step 14 · catalog', h2: 'Step 14: the Postgres catalog (CNPG), slowly', slides: step14},
     {id: 's15', label: 'Step 15 · query API', h2: 'Step 15: the query API and its cache, slowly', slides: step15},
+    {id: 's16', label: 'Step 16 · Tilt', h2: 'Step 16: the fast edit loop (Tilt), slowly', slides: step16},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;

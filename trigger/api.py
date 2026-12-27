@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 import psycopg
 import redis
+from psycopg import sql
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, disable_created_metrics, generate_latest
 
 import lake as lakelib
@@ -72,8 +73,9 @@ class Catalog:
     HTTP server runs each request in its own thread and a psycopg connection isn't for sharing
     between concurrent queries."""
 
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, table: str):
         self.dsn, self.conn, self.lock = dsn, None, threading.Lock()
+        self.query = sql.SQL("SELECT seq, key, writes, rows FROM {} ORDER BY seq").format(sql.Identifier(table))
 
     def files(self) -> list[tuple[int, str, int, int]]:
         with self.lock:
@@ -81,7 +83,7 @@ class Catalog:
                 try:
                     if self.conn is None or self.conn.closed:
                         self.conn = psycopg.connect(self.dsn, connect_timeout=3, autocommit=True)
-                    return self.conn.execute("SELECT seq, key, writes, rows FROM lake_files ORDER BY seq").fetchall()
+                    return self.conn.execute(self.query).fetchall()
                 except psycopg.OperationalError:
                     self.conn = None          # broken: reconnect once (catalog-ro may now be another pod)
                     if attempt == 2:
@@ -93,13 +95,15 @@ def main():
     ap.add_argument("--addr", default="127.0.0.1:8094")
     ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT", "http://localhost:9000"))
     ap.add_argument("--s3-bucket", default="tier0")
+    ap.add_argument("--s3-prefix", default=os.environ.get("S3_PREFIX", "dimuons"))
+    ap.add_argument("--catalog-table", default=os.environ.get("CATALOG_TABLE", "lake_files"))
     ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", "postgresql://tier0:tier0-lab-only@localhost:5432/tier0"))
     ap.add_argument("--redis", default=os.environ.get("REDIS_URL", "redis://localhost:6379/0"))
     ap.add_argument("--workers", type=int, default=8, help="files read from MinIO in parallel on cache misses")
     args = ap.parse_args()
 
-    lake = lakelib.Lake(args.s3_endpoint, args.s3_bucket, "dimuons")
-    cat = Catalog(args.catalog_dsn)
+    lake = lakelib.Lake(args.s3_endpoint, args.s3_bucket, args.s3_prefix)
+    cat = Catalog(args.catalog_dsn, args.catalog_table)
     # socket timeouts: a hung Redis must not hang the API. It's a cache: give up fast and compute.
     rds = redis.Redis.from_url(args.redis, socket_timeout=0.5, socket_connect_timeout=0.5)
     pool = ThreadPoolExecutor(args.workers)
@@ -126,7 +130,7 @@ def main():
         t0 = time.perf_counter()
         files = cat.files()                                          # 1. what is committed
         ck = cut_key(min_pt, max_eta)
-        keys = [f"h1:{seq}:{writes}:{ck}" for seq, _, writes, _ in files]
+        keys = [f"h1:{args.catalog_table}:{seq}:{writes}:{ck}" for seq, _, writes, _ in files]   # table: dev and prod share Redis
         redis_ok = True
         try:
             cached = rds.mget(keys) if keys else []                    # 2. one round trip for all files

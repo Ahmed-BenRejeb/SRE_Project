@@ -811,7 +811,7 @@ def snippet(q):
     rel, find = q.get("file", [""])[0], q.get("find", [""])[0]
     n = max(1, min(80, int(q.get("n", ["20"])[0])))
     p = (ROOT / rel).resolve()
-    if ROOT not in p.parents or not p.is_file() or (p.suffix not in SNIPPET_FILES and p.name not in ("Dockerfile", "justfile")):
+    if ROOT not in p.parents or not p.is_file() or (p.suffix not in SNIPPET_FILES and p.name not in ("Dockerfile", "justfile", "Tiltfile")):
         return {"error": f"not allowed: {rel}"}, 403
     lines = p.read_text(errors="replace").splitlines()
     i = next((k for k, line in enumerate(lines) if find in line), None)
@@ -823,7 +823,7 @@ def snippet(q):
 def source_file(rel):
     """Resolve a repo-relative path for the full-file viewer; None if it isn't an allowed source file."""
     p = (ROOT / rel).resolve()
-    ok = ROOT in p.parents and p.is_file() and (p.suffix in SNIPPET_FILES or p.name in ("Dockerfile", "justfile"))
+    ok = ROOT in p.parents and p.is_file() and (p.suffix in SNIPPET_FILES or p.name in ("Dockerfile", "justfile", "Tiltfile"))
     return p if ok else None
 
 

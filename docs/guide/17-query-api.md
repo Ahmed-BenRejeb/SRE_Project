@@ -21,7 +21,7 @@ flowchart LR
    is down, nobody can see the spectrum; and you can't ask "only muons above 20 GeV".
 2. **The API answers from the lake.** It asks the catalog which files are committed (the replica,
    through `catalog-ro`, so readers never load the primary the trigger writes to).
-3. **One histogram per file in Redis.** Key `h1:<seq>:<writes>:<cut>`. All keys in one `MGET`.
+3. **One histogram per file in Redis.** Key `h1:<table>:<seq>:<writes>:<cut>`. All keys in one `MGET`.
 4. **Only the misses touch MinIO**: read just the columns the cut needs (mass, plus pt1/pt2 or
    eta1/eta2), histogram, store in Redis (8 files in parallel).
 5. **Add up and answer.** A new file costs one file read; an old file costs nothing.

@@ -119,3 +119,32 @@ catalog-psql:
     pod=$(kubectl --context k3d-dev -n tier0 get pod -l cnpg.io/cluster=catalog,cnpg.io/instanceRole=primary -o name)
     echo "primary: $pod"
     kubectl --context k3d-dev -n tier0 exec -it $pod -c postgres -- psql -U postgres tier0
+
+# Step 16: the dev loop. Tilt builds and runs dev copies of ingest/trigger/api in namespace tier0-dev
+# (own topic, S3 prefix and catalog table; ArgoCD never touches it). Edit a .py file: live in seconds.
+dev:
+    tilt up --context k3d-dev
+
+# Stop the dev loop and delete what Tilt created (the namespace's PVC too). The dev lake stays in
+# MinIO/Postgres; `just dev-reset` empties it.
+dev-down:
+    tilt down --context k3d-dev
+    kubectl --context k3d-dev delete namespace tier0-dev --ignore-not-found
+
+# Empty the dev lake (prefix dev-dimuons, table lake_files_dev) and the dev topic. Run after dev-down.
+dev-reset:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run python -c "import lake; L = lake.Lake('http://172.28.0.5:30910', 'tier0', 'dev-dimuons'); L.s3.delete_dir_contents('tier0/dev-dimuons', missing_dir_ok=True); print('dev objects deleted')"
+    pod=$(kubectl --context k3d-dev -n tier0 get pod -l cnpg.io/cluster=catalog,cnpg.io/instanceRole=primary -o name)
+    kubectl --context k3d-dev -n tier0 exec $pod -c postgres -- psql -U postgres tier0 -c 'DROP TABLE IF EXISTS lake_files_dev'
+    kubectl --context k3d-dev -n tier0 exec redpanda-0 -- rpk topic delete raw-events-dev || true
+
+# The 8 checks on the dev lake (Tilt forwards the dev trigger to :18092 and the dev API to :18094)
+lake-check-dev node="172.28.0.5":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
+        --trigger http://localhost:18092 --s3-endpoint http://{{node}}:30910 --s3-prefix dev-dimuons \
+        --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0" --catalog-table lake_files_dev --api http://localhost:18094

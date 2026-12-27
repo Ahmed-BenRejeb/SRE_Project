@@ -237,7 +237,7 @@ def main():
     # Step 13: the lake. Off unless an endpoint is given (env S3_ENDPOINT works too, for k8s/compose).
     ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT", ""), help="e.g. http://minio:9000")
     ap.add_argument("--s3-bucket", default="tier0")
-    ap.add_argument("--s3-prefix", default="dimuons")
+    ap.add_argument("--s3-prefix", default=os.environ.get("S3_PREFIX", "dimuons"))
     ap.add_argument("--lake-rows", type=int, default=100_000, help="write a file once this many rows are pending")
     ap.add_argument("--lake-age", type=float, default=60.0, help="... or once the oldest pending row is this old (s)")
     ap.add_argument("--lake-max-pending", type=int, default=1_000_000,
@@ -247,6 +247,7 @@ def main():
     # Step 14: the catalog (Postgres). Off unless a DSN is given; only used together with the lake.
     ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""),
                     help="e.g. postgresql://tier0:...@catalog-rw:5432/tier0")
+    ap.add_argument("--catalog-table", default=os.environ.get("CATALOG_TABLE", "lake_files"))
     ap.add_argument("--fault-crash-after-commit", type=int, default=-1, metavar="SEQ",
                     help="drill: kill -9 ourselves right after committing part-SEQ's catalog row, before the checkpoint")
     args = ap.parse_args()
@@ -268,7 +269,7 @@ def main():
         # No waiting for MinIO here: k8s gives no start order, and "MinIO not up yet" is the same
         # situation as "MinIO died": keep counting, keep the rows, PUT when it answers.
         lake = lakelib.Lake(args.s3_endpoint, args.s3_bucket, args.s3_prefix)
-        catalog = cataloglib.Catalog(args.catalog_dsn) if args.catalog_dsn else None
+        catalog = cataloglib.Catalog(args.catalog_dsn, args.catalog_table) if args.catalog_dsn else None
         log(f"lake: s3://{args.s3_bucket}/{args.s3_prefix}/ next part {state.lake['seq']:08d}, "
             f"{state.pending_rows:,} rows pending from the checkpoint")
 
