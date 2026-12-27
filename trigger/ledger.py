@@ -125,6 +125,21 @@ class Ledger:
         return led
 
 
+def id_span(a: np.ndarray, chunk: int = 4_000_000):
+    """First and last index where a is non-zero, scanning in chunks (None if all zero).
+    np.flatnonzero(a) on the whole array would list EVERY non-zero index at 8 bytes each:
+    187 MB for 23.4M ids. That array, kept alive by the background loop, was the second
+    half of incident 001."""
+    first = last = None
+    for s in range(0, len(a), chunk):
+        c = a[s:s + chunk]
+        if c.any():
+            idx = np.flatnonzero(c)            # at most 4M indices (32 MB), freed right away
+            first = s + int(idx[0]) if first is None else first
+            last = s + int(idx[-1])
+    return first, last
+
+
 def fetch_seen(trigger: str, start: int, count: int) -> np.ndarray:
     """The trigger's seen list for event_ids [start, start+count), as a bool array."""
     with urlopen(f"{trigger}/seen?start={start}&count={count}", timeout=30) as r:
@@ -215,10 +230,10 @@ def serve(args):
             time.sleep(30)
             try:
                 with lock:
-                    nz = np.flatnonzero(led.copies)
-                if not len(nz):
+                    first, last = id_span(led.copies)
+                if first is None:
                     continue
-                r = report(int(nz[0]), int(nz[-1]) - int(nz[0]) + 1)
+                r = report(first, last - first + 1)
                 recon.update(r)
                 for k in ("in_kafka_not_counted", "duplicated_ids_in_kafka", "extra_copies_in_kafka",
                           "counted_by_trigger", "ledger_lag"):
