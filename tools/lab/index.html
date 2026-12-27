@@ -209,7 +209,7 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
       </div>
       <div class="zoombar" data-zoom="zw-flow"></div>
     </div>
-    <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1572 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
+    <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1804 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
     <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). The trigger reads them as consumer group <code>trigger</code>, skips duplicate event_ids, and builds the live spectrum below.</p>
   </div>
 
@@ -248,6 +248,10 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
   <!-- ===== live spectrum from the trigger (step 8) ===== -->
   <section class="card" id="spec-card" style="display:none">
     <div class="card-head"><h2 style="margin:0">Live dimuon spectrum (trigger)</h2><span class="hint" id="spec-sum" style="margin:0"></span></div>
+    <div class="row" id="lq-row" style="display:none;margin-bottom:8px;gap:8px;align-items:center">
+      <b>Query the lake (step 15):</b> both muons pt &gt; <input id="lq-pt" type="number" value="0" min="0" max="200" step="1" style="width:64px"> GeV,
+      |η| &lt; <input id="lq-eta" type="text" placeholder="any" style="width:56px">
+      <button id="lq-go">Query</button><button id="lq-clear">Clear</button><span class="hint" id="lq-out" style="margin:0"></span></div>
     <div class="chart-wrap" style="height:340px"><canvas id="c-spec" aria-label="Live dimuon invariant mass histogram, log-log"></canvas></div>
     <p class="hint">Straight from the trigger's memory (<code>GET /histogram</code>, every 3 s). Same bins and the same physics code as the step 1 plot.
       The peaks fill in as events arrive: J/ψ first (it's the most common), the Z last. To prove the match bin by bin, stop the trigger and run
@@ -380,6 +384,9 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
         <li><b>Step 14 · the catalog.</b> <code>just catalog-psql</code>, then <code>select seq, rows, writes, offsets from lake_files order by seq desc limit 5;</code>. Which row would have <code>writes = 2</code>, and what event made it?</li>
         <li><b>Crash after the commit.</b> Run the trigger with <code>--fault-crash-after-commit 2</code>, restart it normally, then <code>just lake-check</code>. Why is "file + row exist but the checkpoint says 2" still safe?</li>
         <li><b>Kill the primary.</b> In k8s: ☠ kill -9 on the catalog card (SIGKILLs the primary's postgres). Watch the pods: does CNPG fail over, or does the kubelet just restart the container first? Which pod has <code>cnpg.io/instanceRole=primary</code> afterwards? (The real version is ticket T6.)</li>
+        <li><b>Step 15 · query the lake.</b> In the spectrum card: "Query the lake" with min pt 0, twice. Compare the ms and the cache hits/misses. Now min pt 20: which peaks survive, and why does the J/ψ almost vanish while the Z stays?</li>
+        <li><b>Redis down.</b> Stop Redis (its card), query again: what happens to the ms and to the counts? Start it again: why is the first query still slow?</li>
+        <li><b>Kill an API pod.</b> ☠ kill -9 on the query API card while you query every second: do any queries fail? (2 replicas behind one Service.) Then stop the catalog's replica: what does the API answer, and why (catalog-ro)?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -552,6 +559,26 @@ async function pollSpectrum() {
   } catch { setText('spec-sum', 'trigger not running'); }
 }
 setInterval(pollSpectrum, 3000);
+
+/* ---------------- query the lake (step 15): overlay the API's histogram on the live one ---------------- */
+setInterval(() => { $('lq-row').style.display = (pipe?.nodes || []).some(n => n.query_url) ? 'flex' : 'none'; }, 1000);
+$('lq-go').onclick = async () => {
+  const n = (pipe?.nodes || []).find(n => n.query_url); if (!n) return;
+  const eta = $('lq-eta').value.trim(), q = `min_pt=${+$('lq-pt').value || 0}` + (eta ? `&max_eta=${encodeURIComponent(eta)}` : '');
+  setText('lq-out', 'asking the API…');
+  try {
+    const h = await (await fetch(`${n.query_url}?${q}`)).json();
+    if (h.error) throw new Error(h.error);
+    const k = h.counts.length, r = Math.log(h.hi / h.lo) / k, data = [];
+    h.counts.forEach((v, i) => { if (v > 0) data.push({x: h.lo * Math.exp((i + 0.5) * r), y: v}); });
+    const ds = charts.spec.data.datasets;
+    const d = {label: `lake query (${h.cut})`, data, stepped: 'middle', fill: false, borderWidth: 1.5, borderColor: css('--lake'), backgroundColor: css('--lake')};
+    if (ds.length > 1) ds[1] = d; else ds.push(d);
+    charts.spec.update('none');
+    setText('lq-out', `${fmt(h.pairs_in_cut)} pairs in range · ${h.files} files (up to part ${h.as_of_seq}) · cache ${h.cache.hits} hits / ${h.cache.misses} misses · redis ${h.redis} · ${h.ms} ms`);
+  } catch (e) { setText('lq-out', 'API: ' + e.message); }
+};
+$('lq-clear').onclick = () => { charts.spec.data.datasets.length = 1; charts.spec.update('none'); setText('lq-out', ''); };
 
 /* ---------------- ledger report (T00.5) ---------------- */
 setInterval(() => { $('ledger-card').style.display = (pipe?.nodes || []).some(n => n.report_url) ? '' : 'none'; }, 1000);
@@ -1282,6 +1309,14 @@ const CODE = {
   'k.cnpg':        ['CNPG Cluster: 2 instances, async replication (T6 risk)', 'deploy/catalog/cluster.yaml', 'kind: Cluster', 26],
   'k.cnpgop':      ['ArgoCD app: the CNPG operator (Helm chart)', 'deploy/apps/cnpg-operator.yaml', 'spec:', 22],
   'lc.catalog':    ['lake_check.py: checks ⑤ ⑥ ⑦ against the catalog', 'trigger/lake_check.py', 'if args.catalog_dsn:', 22],
+  'api.flow':      ['api.py: catalog → one MGET → read only the misses → sum', 'trigger/api.py', 'def histogram(min_pt', 46],
+  'api.why':       ['api.py: why cache per file, and why `writes` is in the key', 'trigger/api.py', 'Why cache per FILE', 8],
+  'api.filehist':  ['api.py: one file → only the columns this cut needs', 'trigger/api.py', 'def file_hist(', 16],
+  'api.cut':       ['api.py: cuts, validated and rounded (cache-friendly)', 'trigger/api.py', 'def parse_cut(', 11],
+  'lake.f64':      ['lake.py: mass is float64 (the float32 bug)', 'trigger/lake.py', 'float64, NOT float32', 4],
+  'lc.api':        ['lake_check.py: check 8, the API vs the files', 'trigger/lake_check.py', 'if api:', 9],
+  'k.api':         ['api Deployment (2 replicas, reads the replica)', 'deploy/tier0/api.yaml', 'kind: Deployment', 50],
+  'k.redis':       ['Redis as a cache: no disk, LRU, 64 MB', 'deploy/tier0/redis.yaml', 'kind: Deployment', 26],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1294,6 +1329,7 @@ const SLIDE_CODE = {
   s12: [['in.metrics', 'in.mux', 'tr.mexpose'], ['in.metrics', 'tr.metrics'], ['k.sm', 'k.mon'], ['tr.metrics']],
   s13: [['lake.schema', 'lc.checks'], ['tr.flush', 'lake.why', 'lake.put', 'tr.lakestate'], ['tr.backp', 'tr.lakedue'], ['lc.checks', 'k.minio', 'k.trig.env']],
   s14: [['cat.why', 'tr.commit', 'cat.upsert', 'cat.schema'], ['k.cnpg', 'k.cnpgop', 'cat.why'], ['lc.catalog', 'cat.schema']],
+  s15: [['api.flow', 'api.filehist', 'api.cut', 'k.api'], ['api.why', 'k.redis'], ['lake.f64', 'lc.api']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2269,6 +2305,59 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  const step15 = [
+    { title: '1 · The read path: catalog → Redis → (only the misses) MinIO',
+      text: ['Until now the only histogram was the trigger\'s, in its RAM. The <b>query API</b> answers from the <b>lake</b>, and can apply cuts the trigger never applied: <code>GET /histogram?min_pt=20&max_eta=2.4</code> (both muons pt &gt; 20 GeV, |η| &lt; 2.4).',
+             '① ask the catalog (the <b>replica</b>, via catalog-ro) which files are committed → ② <b>one</b> Redis round trip, <code>MGET</code> of one key per file → ③ only for the misses: read the needed <b>columns</b> of that file from MinIO, histogram it, store it → ④ add up.',
+             'Stateless, so it\'s a Deployment with <b>2 replicas</b> behind a Service: kill one and the other answers. Compare the trigger: state, a single StatefulSet pod.',
+             'Measured on the real lake (65 files, 10.6M rows): cold <b>1,186 ms</b>, warm <b>8.4 ms</b>. With min_pt=20: cold 871 ms (3 of 10 columns read), warm 3.4 ms, 2.42M of 10.6M pairs pass.'],
+      draw(t) {
+        const T = t % 12, nf = 12, hit = i => T > 6 || i < 9;
+        box(30, 120, 170, 90, 'GET /histogram', '--ingest', '?min_pt=20');
+        box(300, 20, 200, 80, 'catalog-ro', '--catalog', 'seq, writes');
+        box(300, 130, 200, 80, 'Redis', '--oha', 'MGET h1:seq:writes:cut');
+        box(300, 240, 200, 80, 'MinIO', '--lake', 'only the misses');
+        arrow(202, 150, 298, 65, C('--catalog')); arrow(202, 165, 298, 170, C('--oha'));
+        if (T > 2 && T < 6) arrow(202, 185, 298, 280, C('--lake'));
+        for (let i = 0; i < nf; i++) { const x = 600 + (i % 6) * 90, y = 60 + Math.floor(i / 6) * 90, on = T > 1 + i * 0.12;
+          if (!on) continue; const h = hit(i); rr(x, y, 80, 70, 8, h ? soft('--oha', 40) : soft('--lake', 55), null); tx(`part-${i}`, x + 40, y + 30, C('--text'), 11, 700); tx(h ? 'cache hit' : 'read', x + 40, y + 50, C('--text-2'), 10, 600); }
+        tx(T > 6 ? '2nd request: 12 hits, 0 reads' : '1st request: 9 hits, 3 new files read from MinIO', 870, 270, C('--text'), 13, 800);
+        status(T > 6 ? 'warm: one MGET, a sum, done (ms)' : 'new files since the last query: only those are read', T > 6 ? '--good' : undefined);
+      } },
+    { title: '2 · Cache per file, keys with a version, Redis allowed to die',
+      text: ['Cache the <b>whole answer</b> and every new file invalidates it. Cache <b>per file</b>: a committed file never changes, so its histogram never changes, and a new file costs one read, not 160.',
+             'The key is <code>h1:&lt;seq&gt;:&lt;writes&gt;:&lt;cut&gt;</code>. A file rewritten after a crash gets <code>writes=2</code> and a <b>new key</b>, so a stale entry can never be served. No TTL is needed for correctness. This is <b>invalidation by versioning</b>: you don\'t delete old entries, you stop asking for them, and Redis evicts them (LRU, 64 MB cap).',
+             'Redis is <b>only a cache</b>: no persistence, 0.5 s timeouts. Down → the API computes from MinIO: slower, still correct. Measured: Redis stopped → 893 ms, <code>redis: down</code>, same counts. Back (empty) → 470 ms, then 8.9 ms.',
+             'At 100×: many API replicas missing the same new file at once all read it (a <b>cache stampede</b>). The fix is a short lock per key, or precomputing the histogram when the file is committed.'],
+      draw(t) {
+        const T = t % 12, down = T > 4 && T < 8;
+        box(40, 110, 200, 100, 'api', '--ingest', down ? 'computes from MinIO' : 'MGET');
+        box(480, 40, 240, 100, down ? 'Redis ✗ down' : 'Redis', down ? '--crit' : '--oha', T > 8 ? 'refilling (empty after restart)' : '64 MB, LRU, no disk');
+        box(480, 190, 240, 100, 'MinIO', '--lake', 'Parquet files');
+        arrow(242, 150, 478, 90, down ? C('--crit') : C('--oha')); if (down || T > 8 && T < 9.5) arrow(242, 175, 478, 240, C('--lake'));
+        const keys = ['h1:41:1:pt0', 'h1:42:1:pt0', 'h1:42:2:pt0 (rewritten)', 'h1:42:1:pt20'];
+        keys.forEach((k, i) => { tx(k, 800, 80 + i * 34, i === 2 ? C('--warn') : C('--text'), 13, 700, 'left'); });
+        tx('a rewrite = a new key; the old one just ages out', 800, 230, C('--text-2'), 12, 600, 'left');
+        status(down ? 'Redis down: slower (893 ms), answer unchanged' : T > 8 ? 'Redis back, empty: one cold query refills it' : 'warm: ~8 ms', down ? '--crit' : undefined);
+      } },
+    { title: '3 · A real bug the bin-by-bin check caught: float32 vs float64',
+      text: ['First run on the real lake: lake_check ④ <b>FAILED</b>: 187 of 2,999 bins differed, but the <b>total difference was exactly 0</b>. Values had moved into the neighbouring bin, none were lost.',
+             '<code>pair_mass()</code> returns <b>float64</b>. The trigger histograms the float64 value; the Parquet schema stored <b>float32</b>. A mass sitting just above a bin edge, rounded to float32, can land just below it.',
+             'The reproduction: 2M synthetic pairs, histogram before and after a float32 round trip → 40 bins differ, total 0. Same signature. Fix: store float64 (the stored value <b>is</b> the counted value). Cost: +8.6% file size (5.35 → 5.81 MB for the same 118,067 rows).',
+             'Totals would never have shown it. In the local tests (11k rows) no value happened to sit that close to an edge; at 11.5M rows, 187 bins did. Then the lake was rebuilt from Kafka (everything was still there).'],
+      draw(t) {
+        const T = t % 10, x0 = 150, w = 900, edge = x0 + w / 2;
+        rr(x0, 120, w / 2 - 2, 70, 6, soft('--trigger', 25), null); rr(edge + 2, 120, w / 2 - 2, 70, 6, soft('--trigger', 25), null);
+        tx('bin k', x0 + w / 4, 160, C('--text-2'), 13, 700); tx('bin k+1', edge + w / 4, 160, C('--text-2'), 13, 700);
+        ctx.strokeStyle = C('--crit'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(edge, 100); ctx.lineTo(edge, 210); ctx.stroke();
+        tx('bin edge 3.0968…', edge, 92, C('--crit'), 12, 800);
+        const f = Math.min(1, Math.max(0, (T - 3) / 2));
+        const px = edge + 14 - f * 28; ctx.beginPath(); ctx.arc(px, 240, 9, 0, 7); ctx.fillStyle = f > 0.5 ? C('--warn') : C('--trigger'); ctx.fill();
+        tx(T < 3 ? 'float64 mass: just above the edge → bin k+1 (what the trigger counted)' : 'stored as float32: rounded → just below → bin k (what the file says)', 600, 280, C('--text'), 13, 700);
+        status(T > 6 ? 'fix: store float64, so the file holds exactly what was counted' : '187 bins differ, total +0: moved, not lost', T > 6 ? '--good' : '--crit');
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
@@ -2278,6 +2367,7 @@ async function renderCode(el, keys, sel, pinned) {
     {id: 'ledger', label: 'T00.5 · ledger', h2: 'T00.5: the ledger and SLOs', slides: stepL},
     {id: 's13', label: 'Step 13 · Parquet lake', h2: 'Step 13: MinIO and Parquet, slowly', slides: step13},
     {id: 's14', label: 'Step 14 · catalog', h2: 'Step 14: the Postgres catalog (CNPG), slowly', slides: step14},
+    {id: 's15', label: 'Step 15 · query API', h2: 'Step 15: the query API and its cache, slowly', slides: step15},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;

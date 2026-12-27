@@ -17,7 +17,8 @@
     "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N').",
     "lake (step 13): the MinIO node's counters come from the trigger's GET /lake (files, rows, pending): the writer knows what it wrote and what is still waiting.",
     "process.env: extra environment variables for that process (e.g. the trigger's MinIO keys).",
-    "catalog (step 14): Start/Stop in k8s = CNPG hibernation (annotation); kill -9 = SIGKILL the current primary's postgres container."
+    "catalog (step 14): Start/Stop in k8s = CNPG hibernation (annotation); kill -9 = SIGKILL the current primary's postgres container.",
+    "query_url (step 15): GET ?min_pt=&max_eta= returning {lo, hi, counts, ...}: the 'Query the lake' control overlays it on the live spectrum."
   ],
   "nodes": [
     {
@@ -453,6 +454,131 @@
           ]
         }
       }
+    },
+    {
+      "id": "api",
+      "label": "query API",
+      "color": "ingest",
+      "col": 6,
+      "row": 0,
+      "sub": "histogram from the lake",
+      "process": {
+        "cmd": [
+          ".venv/bin/python",
+          "-u",
+          "api.py"
+        ],
+        "cwd": "trigger",
+        "env": {
+          "AWS_ACCESS_KEY_ID": "tier0",
+          "AWS_SECRET_ACCESS_KEY": "tier0-lab-only"
+        }
+      },
+      "stats_url": "http://localhost:8094/stats",
+      "query_url": "http://localhost:8094/histogram",
+      "primary": "requests",
+      "code": [
+        "api.flow",
+        "api.why",
+        "api.filehist",
+        "k.api"
+      ],
+      "k8s": {
+        "stats_url": "http://{node}:30094/stats",
+        "query_url": "http://{node}:30094/histogram",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "deployment/api",
+            "--replicas=2"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "deployment/api",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=api"
+          ]
+        }
+      }
+    },
+    {
+      "id": "redis",
+      "label": "Redis (cache)",
+      "color": "oha",
+      "col": 7,
+      "row": 0,
+      "sub": "per-file histograms",
+      "process": {
+        "cmd": [
+          "docker",
+          "compose",
+          "up",
+          "--no-log-prefix",
+          "redis"
+        ],
+        "stop_cmd": [
+          "docker",
+          "compose",
+          "stop",
+          "redis"
+        ],
+        "kill_cmd": [
+          "docker",
+          "compose",
+          "kill",
+          "-s",
+          "SIGKILL",
+          "redis"
+        ]
+      },
+      "stats_url": "http://localhost:8094/stats",
+      "primary": "cache_hits",
+      "code": [
+        "api.why",
+        "k.redis"
+      ],
+      "k8s": {
+        "stats_url": "http://{node}:30094/stats",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "deployment/redis",
+            "--replicas=1"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "deployment/redis",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=redis"
+          ]
+        }
+      }
     }
   ],
   "edges": [
@@ -518,6 +644,18 @@
       "to": "catalog",
       "label": "② commit row",
       "rate": "catalog.committed"
+    },
+    {
+      "from": "api",
+      "to": "catalog",
+      "label": "which files? (replica)",
+      "rate": "api.requests"
+    },
+    {
+      "from": "api",
+      "to": "redis",
+      "label": "MGET per file",
+      "rate": "redis.cache_hits"
     }
   ]
 }

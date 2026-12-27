@@ -98,7 +98,7 @@ compare-k8s:
 # Step 13: read every Parquet file in MinIO and check it against the trigger (4 checks, MATCH/MISMATCH)
 lake-check:
     cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
-        --catalog-dsn postgresql://tier0:tier0-lab-only@localhost:5432/tier0
+        --catalog-dsn postgresql://tier0:tier0-lab-only@localhost:5432/tier0 --api http://localhost:8094
 
 lake-check-k8s node="172.28.0.5":
     #!/usr/bin/env bash
@@ -106,7 +106,11 @@ lake-check-k8s node="172.28.0.5":
     pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
     cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
         --trigger http://{{node}}:30092 --s3-endpoint http://{{node}}:30910 \
-        --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0"
+        --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0" --api http://{{node}}:30094
+
+# Step 15: ask the query API (try: just api-query "min_pt=20&max_eta=2.4"); run it twice: cold, then warm
+api-query q="" node="172.28.0.5":
+    curl -s "http://{{node}}:30094/histogram?{{q}}" | python3 -c "import json,sys; d=json.load(sys.stdin); d.pop('counts',None); print(json.dumps(d, indent=1))"
 
 # Step 14: psql into the catalog's primary (try: select seq, rows, writes from lake_files order by seq desc limit 5;)
 # (the primary is whichever pod CNPG labelled instanceRole=primary: after a failover it moves)

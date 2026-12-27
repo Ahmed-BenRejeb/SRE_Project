@@ -127,6 +127,26 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
 
+  # Step 15: the query API (same image as the trigger) and its cache.
+  api:
+    build: ./trigger
+    entrypoint: ["python", "api.py"]
+    command: ["--addr", "0.0.0.0:8094"]
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: tier0
+      AWS_SECRET_ACCESS_KEY: tier0-lab-only
+      CATALOG_DSN: postgresql://tier0:tier0-lab-only@postgres:5432/tier0
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "${API_PORT:-8094}:8094"
+
+  redis:
+    image: redis:8-alpine
+    command: ["--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+
 volumes:
   postgres-data:
     name: ${POSTGRES_VOLUME:-tier0-postgres}
