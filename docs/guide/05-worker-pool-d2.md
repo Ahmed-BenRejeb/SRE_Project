@@ -1,5 +1,39 @@
 # 05 · d2: a Go worker pool (the faster sender)
 
+## Slowly, step by step
+
+```mermaid
+flowchart LR
+    S["sim<br/>(stdout)"]:::sim -->|pipe| P["producer goroutine<br/>reads lines, copies each"]:::ing
+    P -->|"send (blocks when full)"| Q[["jobs channel<br/>capacity 100"]]:::kaf
+    Q --> W1["worker 1"]:::ing
+    Q --> W2["worker 2"]:::ing
+    Q --> W3["worker … N"]:::ing
+    W1 -->|"HTTP POST,<br/>shared connection pool"| I["ingest"]:::ing
+    W2 --> I
+    W3 --> I
+    W3 -.->|"atomic counters"| R["reporter<br/>prints every second"]:::trg
+    W1 -.-> R
+    W2 -.-> R
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **The problem:** the Python sender waits for each answer before sending the next. One request at a time, so the speed is limited by the round trip.
+2. **The idea:** keep many requests in flight. N workers each send, wait, send again: N times the throughput, until something else is the limit.
+3. **The channel** is a queue between the reader and the workers, with room for 100 lines. When it's full, the reader waits: backpressure flows back to the sim.
+4. **Copy each line:** the line reader reuses its buffer for the next line; without a copy, a worker might send a half-overwritten line (we measured 44% corrupted).
+5. **Connection pool:** all workers share one HTTP client. Go keeps only 2 idle connections per host by default: with 16 workers, the rest are closed and reopened every time (thousands of sockets in TIME_WAIT, half the speed). We raised it to N.
+6. **Finish cleanly:** a WaitGroup waits for every worker; a context stops everyone on Ctrl-C.
+7. **The knee:** speed grows with workers until the laptop's 8 cores are busy (~16 workers); beyond that, more workers just queue.
+
 ## What we built
 `drills/d2` reads events from stdin (piped from the sim) and POSTs them with **N goroutines in
 parallel**. The Python sender does one request at a time; d2 keeps many in flight.

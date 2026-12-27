@@ -1,5 +1,35 @@
 # 13 · T00.5: the ledger, proof instead of a feeling
 
+## Slowly, step by step
+
+```mermaid
+flowchart LR
+    E["expected<br/>ids the run sent"]:::sim --> CMP{"compare<br/>id by id"}:::led
+    K["in Kafka<br/>count per id<br/>(group ledger)"]:::kaf --> CMP
+    T["counted<br/>trigger's seen list"]:::trg --> CMP
+    CMP --> A["0 times in Kafka<br/>= lost BEFORE Kafka"]:::bad
+    CMP --> B["2+ times<br/>= duplicated"]:::led
+    CMP --> C["in Kafka, not counted<br/>= lost AFTER Kafka<br/>(or trigger behind)"]:::bad
+    CMP --> D["counted once<br/>= made it"]:::ok
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Why totals aren't enough:** one lost event plus one duplicated event gives the same total as a perfect run. Only checking each event_id catches it.
+2. **Book 1, expected:** the range of ids a run sent (for the full replay, 0 to 61,540,412).
+3. **Book 2, in Kafka:** the ledger is its own reader of `raw-events`. From each message's key it takes the event_id and counts how many times it has seen it.
+4. **Book 3, counted:** the trigger's seen list, fetched over HTTP.
+5. **The comparison** sorts every id into one of four boxes: lost before Kafka, duplicated, lost after Kafka, or made it. Each box points to a different part of the pipeline.
+6. **Settled:** while messages are still in flight, "not counted yet" looks like "lost". The report says SETTLED only when both readers have caught up.
+7. **Testing the tester:** ingest can deliberately drop every 100th event and duplicate every 200th. The ledger must then report exactly 1,000 and 500 for 100,000 events. It did.
+
 ## What we built
 `trigger/ledger.py`: a third consumer group, **ledger**, that counts how many times each event_id
 is in Kafka (reading only the message **key** `dataset/event_id`), and reconciles that with the

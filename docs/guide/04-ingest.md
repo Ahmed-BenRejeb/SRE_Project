@@ -1,5 +1,39 @@
 # 04 · ingest: the front door (Go HTTP service)
 
+## Slowly, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    box rgb(219,234,254) your laptop
+    participant S as sender (sim)
+    end
+    box rgb(255,232,217) ingest (Go)
+    participant H as HTTP server
+    participant G as goroutine for this request
+    end
+    S->>H: POST /events (one JSON event)
+    H->>G: start a goroutine
+    G->>G: read body (max 1 MiB)
+    G->>G: JSON to Event (pointers: missing ≠ zero)
+    G->>G: Validate()
+    alt valid
+        G->>G: accepted + 1 (atomic)
+        G-->>S: 202 Accepted
+    else invalid
+        G->>G: rejected + 1 (atomic)
+        G-->>S: 400 + the reason
+    end
+```
+
+1. **What ingest is:** a small web server written in Go. Its only door is `POST /events`.
+2. **One goroutine per request:** Go handles each request in its own lightweight thread. Hundreds can run at once cheaply.
+3. **Read safely:** the body is read with a 1 MiB cap, so nobody can exhaust memory with a giant request.
+4. **Parse with pointers:** each required field is a pointer. "Field missing" is then `nil`, different from "field equals 0" (event 0 is real).
+5. **Validate:** version known? charges ±1? `pt` positive? If not: 400 with the reason. Physics choices are *not* made here.
+6. **Count atomically:** many goroutines add to the same counters at the same moment; atomic counters make each `+1` indivisible. A plain `+1` would lose some.
+7. **Answer:** 202 or 400. In step 7, a Kafka write is added between "valid" and "202".
+
 ## What we built
 `ingest/` is a Go HTTP server. `POST /events` reads one event, validates it against schema v1, and
 answers **202** (accepted) or **400** (invalid) or **413** (too large). `GET /stats` returns its

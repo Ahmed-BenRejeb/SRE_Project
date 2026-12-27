@@ -1,5 +1,34 @@
 # 12 · Metrics: Prometheus and Grafana
 
+## Slowly, step by step
+
+```mermaid
+flowchart LR
+    SM["ServiceMonitor<br/>(what to scrape)"]:::k8s --> OP["Prometheus Operator"]:::k8s
+    OP -->|"writes config"| PR[("Prometheus<br/>time series")]:::bad
+    PR -->|"GET /metrics<br/>every 5 s"| I["ingest pods"]:::ing
+    PR --> T["trigger"]:::trg
+    PR --> L["ledger"]:::led
+    PR --> R["redpanda"]:::kaf
+    GR["Grafana<br/>dashboard"]:::sim -->|"PromQL"| PR
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Each program keeps a few numbers in memory:** requests answered, events counted, how long things took. It shows them as plain text at `/metrics`.
+2. **Prometheus visits every pod every few seconds** and writes each number down with the time: a time series. Our programs never send anything themselves.
+3. **ServiceMonitors** tell Prometheus which pods to visit. The Operator turns them into Prometheus configuration automatically.
+4. **Three kinds of numbers:** counters only grow (graph their *rate*), gauges go up and down (graph them as they are), histograms count durations in buckets (so you can ask for the 99th percentile).
+5. **Grafana** asks Prometheus questions and draws the answers: events per second at each hop, lag, latency, memory per pod.
+6. **The most useful single number:** the event age when the trigger counts it (now − `sent_at_ns`). That's how fresh the live plot is.
+
 ## What we built
 - `/metrics` in ingest (Go `client_golang`), trigger and ledger (Python `prometheus_client`);
   Redpanda has its own (`/public_metrics`).

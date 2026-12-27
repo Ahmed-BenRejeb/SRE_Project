@@ -1,5 +1,33 @@
 # 03 · detector-sim: replaying collisions as a live stream
 
+## Slowly, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Clock (monotonic)
+    participant S as detector-sim
+    participant O as Pipe or ingest
+    S->>C: t0 = now (first send)
+    loop for event n = 0, 1, 2 ...
+        S->>C: what time is it?
+        alt earlier than t0 + n/rate
+            S->>S: sleep until then
+        else already late
+            S->>S: send right away, remember the lag
+        end
+        S->>O: event n (sent_at_ns = wall clock now)
+    end
+    Note over S,O: if O is full or slow, the send blocks: backpressure
+```
+
+1. **The job:** turn a file into a stream that looks like a detector: events arriving one by one, at a steady rate.
+2. **Reading:** the file is read in chunks; each event's JSON is built only when it's about to leave, so there's no long pause at the start.
+3. **The schedule:** event number *n* should leave at exactly `t0 + n / rate`. Before sending, the sim checks the clock and sleeps until that moment.
+4. **When it's late** (the computer was busy), it doesn't wait: it sends immediately and catches up. That keeps the *average* rate exact. Naive "sleep a bit after each send" drifts: asked for 10k/s, it gave 4,989/s.
+5. **Two clocks:** the schedule uses the monotonic clock (never jumps). The timestamp inside the message uses the wall clock (comparable across programs).
+6. **Backpressure:** if whoever receives is slower (a full pipe, a busy ingest), the send call blocks, so the sim automatically slows down instead of piling events up in memory.
+
 ## What we built
 `detector-sim/sim.py` reads the ROOT file and emits one JSON event per line, **at a chosen rate**,
 either to stdout (a pipe) or by HTTP POST to ingest (`--url`). Progress goes to stderr every second.

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tier-0 · Project guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/code-theme.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem('lab-theme') || 'light'; } catch (e) {}</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/dockerfile.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<style>
+:root { --bg:#f5f7ff; --surface:#fff; --surface-2:#fafbff; --border:#e4e7f2; --text:#161a2e; --text-2:#5d6482; --text-3:#a0a6bf;
+        --accent:#257de0; --warn:#e09a00; --mono:"JetBrains Mono", ui-monospace, monospace; }
+:root[data-theme="dark"] { --bg:#0e1120; --surface:#161a2c; --surface-2:#1b2034; --border:#272c44; --text:#e9ebf5; --text-2:#9aa0bd; --text-3:#5f6684; --accent:#338ced; --warn:#fbb315; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 Inter, system-ui, sans-serif; }
+header { position: sticky; top: 0; z-index: 2; display: flex; gap: 14px; align-items: center; padding: 12px 22px;
+         background: var(--surface); border-bottom: 1px solid var(--border); }
+header h1 { font-size: 18px; margin: 0; background: linear-gradient(90deg, #257de0, #6a4ce2); -webkit-background-clip: text; color: transparent; }
+header a, header button { color: var(--text-2); font-size: 13px; }
+button { font: inherit; font-size: 13px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 5px 11px; cursor: pointer; }
+.wrap { display: grid; grid-template-columns: 290px 1fr; gap: 0; }
+nav { position: sticky; top: 53px; height: calc(100vh - 53px); overflow: auto; padding: 14px 10px; border-right: 1px solid var(--border); background: var(--surface); }
+nav a { display: block; padding: 7px 10px; border-radius: 8px; color: var(--text-2); text-decoration: none; font-size: 13.5px; }
+nav a.on { background: var(--surface-2); color: var(--text); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+main { padding: 26px 42px 80px; max-width: 1080px; }
+main h1 { font-size: 28px; margin: 0 0 14px; line-height: 1.25; }
+main h2 { font-size: 19px; margin: 34px 0 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+main h3 { font-size: 16px; margin: 22px 0 6px; }
+main table { border-collapse: collapse; width: 100%; table-layout: fixed; margin: 10px 0; font-size: 13.5px; }
+main th, main td { text-align: left; vertical-align: top; padding: 6px 9px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+main th { color: var(--text-2); font-weight: 600; }
+main code { font-family: var(--mono); font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; }
+main pre { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; overflow-x: auto; }
+main pre code { border: none; background: none; padding: 0; font-size: 12.5px; line-height: 1.6; }
+main pre .cp { position: absolute; top: 7px; right: 7px; font-size: 11px; padding: 2px 9px; }
+main blockquote { margin: 12px 0; padding: 8px 14px; border-left: 4px solid var(--warn); background: var(--surface); border-radius: 0 10px 10px 0; color: var(--text-2); }
+main ol li, main ul li { margin: 5px 0; }
+main a.file { text-decoration: none; } main a.file code { color: var(--accent); }
+.mermaid { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 14px 0; text-align: center; overflow-x: auto; }
+.pager { display: flex; justify-content: space-between; margin-top: 40px; gap: 12px; }
+.pager a { flex: 1; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); text-decoration: none; color: var(--text); }
+.pager a small { display: block; color: var(--text-2); }
+@media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } nav { position: static; height: auto; } main { padding: 18px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tier-0 · Project guide</h1>
+  <span style="color:var(--text-3);font-size:13px">docs/guide/ · read in order, try each "Try it" and "Break it"</span>
+  <span style="flex:1"></span>
+  <a href="/">← back to the lab</a>
+  <button id="theme">☾ Dark</button>
+</header>
+<div class="wrap">
+  <nav id="nav"></nav>
+  <main id="page">loading…</main>
+</div>
+<script src="/highlight.js"></script>
+<script>
+// One page per markdown file in docs/guide/. The URL hash is the file (#08-trigger.md), so every
+// step has its own link you can bookmark or open from the lab.
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const FILE = /^(?:[\w.-]+\/)+[\w.-]+\.(?:py|go|ya?ml|json|toml|md)$|^(?:[\w.-]+\/)*(?:Dockerfile|justfile|compose\.yaml)$/;
+let pages = [];
+
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').textContent = dark ? '☀ Light' : '☾ Dark';
+  try { localStorage.setItem('lab-theme', dark ? 'dark' : 'light'); } catch (e) {}
+}
+$('theme').onclick = () => { setTheme(document.documentElement.dataset.theme !== 'dark'); show(current(), false); };
+
+const current = () => decodeURIComponent(location.hash.slice(1)) || (pages[0] && pages[0].file);
+
+async function show(file, scroll = true) {
+  if (!file) return;
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.f === file));
+  const md = await (await fetch('/api/guide/' + file)).text();
+  const page = $('page');
+  if (!window.marked) { page.innerHTML = `<pre>${esc(md)}</pre>`; setTimeout(() => show(file, false), 600); return; }
+  page.innerHTML = marked.parse(md);
+  // ```mermaid blocks become diagrams
+  page.querySelectorAll('pre code.language-mermaid').forEach(c => {
+    const d = document.createElement('div'); d.className = 'mermaid'; d.textContent = c.textContent; c.parentElement.replaceWith(d);
+  });
+  page.querySelectorAll('pre code').forEach(c => {
+    const lang = (c.className.match(/language-(\w+)/) || [])[1];
+    if (window.hljs) try { c.innerHTML = hljs.highlight(c.textContent, {language: lang && hljs.getLanguage(lang) ? lang : 'plaintext', ignoreIllegals: true}).value; } catch (e) {}
+    const b = document.createElement('button'); b.className = 'cp'; b.textContent = 'copy';
+    b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(c.textContent); b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1200); };
+    c.parentElement.appendChild(b);
+  });
+  page.querySelectorAll(':not(pre) > code').forEach(c => {          // a repo file name opens the real file
+    const t = c.textContent.trim();
+    if (FILE.test(t)) { const a = document.createElement('a'); a.className = 'file'; a.target = '_blank'; a.href = `/code?file=${encodeURIComponent(t)}`; c.replaceWith(a); a.appendChild(c); }
+  });
+  const i = pages.findIndex(p => p.file === file), prev = pages[i - 1], next = pages[i + 1];
+  page.insertAdjacentHTML('beforeend', `<div class="pager">${prev ? `<a href="#${prev.file}"><small>← previous</small>${esc(prev.title)}</a>` : '<span></span>'}${next ? `<a href="#${next.file}" style="text-align:right"><small>next →</small>${esc(next.title)}</a>` : '<span></span>'}</div>`);
+  if (window.mermaid) {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    mermaid.initialize({startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict', flowchart: {curve: 'basis'}, fontFamily: 'Inter, sans-serif'});
+    try { await mermaid.run({nodes: page.querySelectorAll('.mermaid')}); } catch (e) { console.error(e); }
+  }
+  document.title = 'Tier-0 · ' + (pages[i] ? pages[i].title : file);
+  if (scroll) window.scrollTo(0, 0);
+}
+
+window.addEventListener('hashchange', () => show(current()));
+window.addEventListener('DOMContentLoaded', async () => {
+  setTheme(document.documentElement.dataset.theme === 'dark');
+  pages = await (await fetch('/api/guide')).json();
+  $('nav').innerHTML = pages.map(p => `<a href="#${p.file}" data-f="${p.file}">${esc(p.title)}</a>`).join('');
+  show(current());
+});
+</script>
+</body>
+</html>

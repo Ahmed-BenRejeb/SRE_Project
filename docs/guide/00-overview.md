@@ -14,6 +14,37 @@ ROOT file ──► detector-sim ──HTTP──► ingest (Go) ──acks=all�
               Prometheus scrapes /metrics everywhere ──► Grafana
 ```
 
+## Slowly, step by step: the life of one collision
+
+```mermaid
+flowchart LR
+    F[("CMS ROOT file<br/>61.5M collisions")]:::file --> S["detector-sim<br/>reads one event,<br/>sends it on time"]:::sim
+    S -->|"HTTP POST"| I["ingest<br/>checks it,<br/>stores it in Kafka"]:::ing
+    I -->|"waits for the ack,<br/>then answers 202"| R[("Redpanda<br/>topic raw-events")]:::kaf
+    R --> T["trigger<br/>2 muons, opposite charge?<br/>mass → histogram"]:::trg
+    R --> L["ledger<br/>was every event<br/>stored and counted once?"]:::led
+    T --> H["live plot =<br/>offline plot"]:::ok
+    P["Prometheus + Grafana<br/>watch every step"]:::k8s -.-> I & T & L
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **A collision happened in 2012.** CMS recorded it. It sits as one row (an "entry") in a big ROOT file on your disk.
+2. **The detector-sim pretends to be the detector.** It reads that row, turns it into a small JSON message (step 2), and sends it at a chosen speed, like data coming out of a real detector.
+3. **ingest is the front door.** It checks the message is well-formed, writes it into Redpanda, **waits until Redpanda confirms it is stored**, and only then answers "202, got it".
+4. **Redpanda is a log.** It keeps every message in order, like pages in a notebook nobody erases. Several readers can read it at their own pace.
+5. **The trigger is the physics reader.** For each event: exactly 2 muons? opposite charges? Then it computes their mass and adds 1 to the right bar of the histogram. It never counts the same event twice.
+6. **The ledger is the accountant.** It checks, event by event, that nothing was lost or doubled anywhere.
+7. **The proof:** the live histogram is compared with the one computed directly from the file (step 1). They must be identical, bar for bar.
+8. **Around all of it**, Kubernetes runs the programs and restarts them when they die, ArgoCD keeps the cluster equal to what's in git, and Prometheus/Grafana measure everything.
+
 ## Three ways to run it (the lab shows which one under its title)
 
 | mode | command | ingest / trigger / ledger run as | Redpanda |

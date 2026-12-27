@@ -1,5 +1,35 @@
 # 01 · The offline plot: the physics and the reference answer
 
+## Slowly, step by step
+
+```mermaid
+flowchart TD
+    A[("ROOT file<br/>61.5M collisions")]:::file --> B["read 100 MB at a time<br/>(never all at once)"]:::sim
+    B --> C{"exactly 2 muons?"}:::trg
+    C -->|no| X["skip"]:::bad
+    C -->|yes| D{"charges + and − ?"}:::trg
+    D -->|no| X
+    D -->|yes| E["mass = √((E₁+E₂)² − |p₁+p₂|²)"]:::trg
+    E --> G["find its bar (bin)<br/>and add 1"]:::trg
+    G --> H["log-log plot:<br/>peaks = particles"]:::ok
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **What is in the file?** One row per collision. For each, the list of muons the detector saw: how hard each moved sideways (`pt`), in which direction (`eta`, `phi`), and its charge (+1 or −1).
+2. **Why muons in pairs?** Some short-lived particles (J/ψ, Υ, Z) decay into exactly one μ⁺ and one μ⁻. If we find such a pair, it may come from one of them.
+3. **The invariant mass.** From the two muons' energies and momenta, one formula gives a single number: the mass of whatever produced them. It doesn't depend on how fast that thing was moving.
+4. **The histogram.** We cut the mass axis (0.25–300 GeV) into 2,999 bars, logarithmic so small and big masses both get detail, and add 1 to the bar of each pair's mass.
+5. **What we see.** Most pairs are random combinations, which make a smooth background. Where a real particle exists, many pairs pile up at the same mass: a **peak**. J/ψ at 3.1 GeV, Υ near 9.5, Z at 91.
+6. **Why it matters for the pipeline.** This result (24,067,843 pairs) is the answer key. Every later step must reproduce it exactly.
+
 ## What we built
 `trigger/offline_plot.py` reads the CMS file directly (no pipeline), keeps events with **exactly 2
 muons of opposite charge**, computes their **invariant mass**, and draws a log-log histogram

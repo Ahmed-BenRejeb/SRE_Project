@@ -1,5 +1,52 @@
 # 08 · The trigger: the live histogram, exactly once
 
+## Slowly, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as Redpanda
+    participant T as trigger (RAM)
+    participant D as disk
+    loop all the time
+        R->>T: next batch (up to 5000 messages)
+        T->>T: per event: seen before? skip. else mark seen
+        T->>T: 2 muons, opposite charge? mass → bar + 1
+    end
+    rect rgb(255,244,214)
+    Note over T,D: every 5 seconds: the checkpoint
+    T->>D: write checkpoint.tmp (histogram + seen list + bookmarks)
+    T->>D: fsync (really on disk)
+    T->>D: rename over checkpoint.npz (atomic)
+    T->>R: commit bookmarks (only for the lag display)
+    end
+```
+
+```mermaid
+flowchart LR
+    K["💥 crash"]:::bad --> L["restart: load checkpoint<br/>(histogram + bookmarks<br/>from the SAME moment)"]:::trg
+    L --> RR["re-read the events<br/>after the bookmarks"]:::kaf
+    RR --> OK["each counted exactly once:<br/>they were not in the<br/>saved histogram"]:::ok
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Reading:** the trigger asks Redpanda for messages in batches and remembers, per partition, the next offset to read (its bookmarks).
+2. **Dedupe:** it keeps a yes/no box for each of the 61.5M event_ids. Already "yes"? The event was counted before (a replay, a retry): skip it.
+3. **Physics:** for new events with exactly 2 opposite-charge muons, compute the mass with the same code as step 1 and add 1 to its bar.
+4. **The danger:** all of that lives in RAM. A crash erases it.
+5. **The checkpoint:** every 5 s, the histogram, the seen list **and** the bookmarks are written into one file, at the same instant. Write a temporary file, force it onto the disk, then rename it in one step: you always have a complete file.
+6. **After a crash:** load the file, continue from its bookmarks. A few events get read again, but the saved histogram didn't contain them yet, so each is counted exactly once.
+7. **The 45 s pause:** after a kill -9, Redpanda waits for the dead trigger's session to expire before giving its partitions to the new one. A polite stop says goodbye and avoids it.
+8. **The proof:** `compare.py` recomputes the offline histogram over the same event_ids and compares every bar: 0 differences.
+
 ## What we built
 `trigger/trigger.py` reads `raw-events` as consumer group **trigger**, keeps events with 2
 opposite-charge muons, computes their mass with the **same `physics.py`** as the offline plot, and

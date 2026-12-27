@@ -1,5 +1,33 @@
 # 07 · ingest → Redpanda: a 202 that means "stored"
 
+## Slowly, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as sender
+    participant I as ingest
+    participant R as Redpanda
+    S->>I: POST event 1234
+    I->>I: validate
+    I->>R: produce (key cms2012bc_dimu/1234, acks=all)
+    rect rgb(213,245,236)
+    R->>R: append to partition, write to disk
+    R-->>I: ack: stored
+    end
+    I-->>S: 202: stored
+    Note over I,R: Redpanda down or slow: no ack in 5 s → 503 "not stored, try again"
+    Note over S,I: ingest killed between the ack and the 202: stored, but the sender sees a failure (incident 003)
+```
+
+1. **What changed:** after validating, ingest now writes the event into Redpanda before answering.
+2. **The key** `dataset/event_id` decides the partition. Different ids spread evenly over the 3 partitions; the same id always goes to the same one.
+3. **acks=all:** Redpanda answers "stored" only once the event is safely written (on every replica; we have one).
+4. **202 after the ack, never before.** A sender may forget an event once it sees 202. Saying 202 before it's stored would lose events whenever ingest crashed in between.
+5. **503 means "not stored, try again".** If Redpanda doesn't confirm in time, the sender must not count it as success.
+6. **The price:** each request now waits for a round trip to Redpanda (~0.4 ms), so one connection drops from ~13k/s to ~2k/s. Many connections in parallel get much of it back.
+7. **Two surprises we measured:** an event already sent to a frozen Redpanda can't be cancelled, so ingest waits longer than the sender's timeout (incident 002); and a crash between ack and 202 leaves an event stored but unacknowledged (incident 003).
+
 ## What we built
 Ingest now produces every valid event to `raw-events` with franz-go, **waits for Redpanda's ack
 (acks=all)**, and only then answers 202. If the event can't be stored: **503**.

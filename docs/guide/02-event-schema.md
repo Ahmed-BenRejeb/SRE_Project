@@ -1,5 +1,32 @@
 # 02 · The event message (schema v1)
 
+## Slowly, step by step
+
+```mermaid
+flowchart LR
+    R["ROOT row 1234<br/>(4 muon arrays)"]:::file --> M["JSON message<br/>v · dataset · event_id 1234<br/>sent_at_ns · muons[ ]"]:::sim
+    M --> I["ingest<br/>checks every field"]:::ing
+    M --> K["Kafka key<br/>cms2012bc_dimu/1234"]:::kaf
+    M --> T["trigger<br/>reads muons,<br/>dedupes by event_id"]:::trg
+    K --> L["ledger<br/>counts each event_id"]:::led
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Why write a contract at all?** Four programs in two languages read the same message. If they disagree on one field, data is silently wrong. A schema is the written agreement.
+2. **`event_id` = the row number.** The same collision always gets the same id, even if you send it again tomorrow. That single choice makes duplicates detectable (step 8) and the ledger possible (T00.5).
+3. **`muons` is a list.** Zero, two, five muons: all valid. Deciding which events are "interesting" is the trigger's job, not the message's.
+4. **`sent_at_ns`** is the time the sim sent it. Later, the trigger subtracts it from "now" to measure how long the trip took (step 12).
+5. **`v`** is the version. A reader that sees a version it doesn't know refuses it rather than guessing.
+6. **Floats as shortest text** (`10.5`, not `10.50000003`): reading the text back gives exactly the same number the detector stored, so the physics stays bit-identical.
+
 ## What we built
 A written contract for one event on the wire: `docs/event-schema.md`. Every later component reads
 or writes exactly this:

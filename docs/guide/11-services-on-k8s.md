@@ -1,5 +1,49 @@
 # 11 · ingest, trigger (and ledger) on Kubernetes
 
+## Slowly, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as ArgoCD
+    participant API as API server
+    participant SC as scheduler
+    participant K as kubelet (on the node)
+    participant P as pod trigger-0
+    A->>API: apply StatefulSet trigger
+    API->>SC: a pod with no node yet
+    SC->>API: put it on k3d-dev-agent-1 (where its disk is)
+    API->>K: run trigger-0 here
+    K->>K: pull image, create network (10.42.x.y)
+    K->>P: init container: wait for Redpanda, create topic
+    K->>P: start trigger
+    P-->>K: readiness probe OK
+    K->>API: ready → added to Service trigger
+```
+
+```mermaid
+flowchart LR
+    D["delete the pod"]:::bad --> RC["controller makes<br/>a replacement pod"]:::k8s
+    X["container crashes<br/>(kill -9, OOM)"]:::bad --> KL["kubelet restarts it<br/>in the same pod<br/>↻ +1, exit 137"]:::k8s
+    X2["keeps crashing"]:::bad --> BO["CrashLoopBackOff<br/>wait 10 s, 20 s, 40 s…"]:::k8s
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Three programs, two kinds of objects.** ingest has no state: a **Deployment** (any copy is as good as another). trigger and ledger have checkpoints: **StatefulSets** with their own disks.
+2. **Images go through a registry.** `just push` builds them, tags them with the git commit, and pushes them where the cluster can pull them. Committing the new tag is the deploy.
+3. **What happens when a pod starts:** the scheduler picks a node, the kubelet on that node downloads the image, gives the pod an IP, runs the init container, then the program; once the readiness check passes, the pod receives traffic.
+4. **No `depends_on`:** the init container simply waits until Redpanda answers and creates the topic. Kubernetes starts everything at once; each piece must cope.
+5. **Repair, three ways:** a deleted pod is replaced by its controller (new name for ingest, same name for trigger-0); a crashed container is restarted in place by the kubelet; repeated crashes get growing delays.
+6. **Disks pin pods:** trigger-0's disk is a folder on one node, so it always comes back on that node, and is stuck if that node dies (T07).
+
 ## What we built
 `deploy/tier0/`: ingest as a **Deployment** (stateless), trigger and ledger as **StatefulSets**
 (each with its own PVC for its checkpoint), NodePort Services so your laptop can reach them, and

@@ -2,6 +2,36 @@
 
 Every one of these really happened. Journals so far: `incidents/001` (ledger OOM), `002` (8 s freeze), `003` (reply lost). Each is a draft: rewrite its root cause and 2-minute version in your words.
 
+## Slowly, step by step: how to work an incident
+
+```mermaid
+flowchart LR
+    S["symptom<br/>what you see"]:::bad --> I["impact<br/>one number"]:::bad
+    I --> H["hypotheses<br/>keep the wrong ones"]:::sim
+    H --> M["measure<br/>(logs, metrics, ledger,<br/>cgroup numbers)"]:::kaf
+    M -->|"wrong? next hypothesis"| H
+    M --> R["root cause<br/>the mechanism"]:::trg
+    R --> F["fix + before/after"]:::ok
+    F --> J["journal in incidents/<br/>+ 2-minute story"]:::led
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **Write down what you see**, not what you think it is: "ledger-0 restarted, exit 137, OOMKilled".
+2. **Put a number on the impact:** events lost, requests failed, seconds of downtime.
+3. **List hypotheses**, and test them one at a time. Keep the wrong ones: in incident 001, the first fix was only half right, and that's the most interesting part.
+4. **Measure, don't guess:** the ledger, Grafana, logs, the kernel's own memory numbers.
+5. **The root cause is a mechanism** ("a temporary array of 8 bytes per id"), not a setting ("the limit was too low").
+6. **Fix it, and prove it** with the same measurement before and after.
+7. **Write it up**, then practise telling it in two minutes.
+
 | # | what happened | root cause (short) | what it teaches | journal |
 |---|---|---|---|---|
 | 1 | Redpanda frozen 8 s: the sender counted 1 failure, but that event was stored | an in-flight idempotent record can't be cancelled; ingest waited past the sender's 5 s timeout | layered timeouts: client > server worst case; "failed" ≠ "not stored" | **002** |

@@ -1,5 +1,40 @@
 # 09 · Containers: Dockerfiles and compose
 
+## Slowly, step by step
+
+```mermaid
+flowchart TB
+    subgraph IMG["image tier0-trigger (read-only layers)"]
+      direction TB
+      L1["python 3.12 slim"]:::file --> L2["libraries (uv sync)"]:::sim --> L3["our code"]:::trg
+    end
+    IMG --> C1["container trigger<br/>PID 1: python trigger.py<br/>+ thin writable layer"]:::trg
+    IMG --> C2["container ledger<br/>PID 1: python ledger.py"]:::led
+    V[("volume trigger/state<br/>checkpoint survives")]:::ok --- C1
+    subgraph NET["compose network: names resolve by DNS"]
+      I2["ingest"]:::ing -->|"redpanda:9092"| R2[("redpanda")]:::kaf
+      C1 -->|"redpanda:9092"| R2
+    end
+    LAP["your laptop"]:::file -->|"localhost:8090"| I2
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **An image** is a packed recipe: an OS base, Python, the libraries and our code, stacked in layers. It never changes once built.
+2. **A container** is that image running. It's a normal Linux process, but it sees its own files, its own network, and its own process numbers (our program is number 1).
+3. **Layers are cached.** Rebuilding only redoes the layers whose inputs changed, which is why the code is copied last: a code edit rebuilds in seconds.
+4. **Data must live outside.** A container's own files vanish when it's deleted. The trigger's checkpoint lives in a **volume** (a folder of your laptop mounted inside), so a brand-new container continues where the old one stopped.
+5. **Containers find each other by name.** Compose gives them a private network with DNS: `redpanda` means the Redpanda container. Your laptop reaches them through published ports.
+6. **The advertised-address trap.** Kafka clients ask "where is the leader?" and connect to the answer. Containers must be told `redpanda:9092`; told `localhost`, they'd connect to themselves.
+7. **Stopping politely.** `docker stop` sends SIGTERM to process 1. If process 1 is our program, it saves and exits. If it were `sh`, the signal would never reach us.
+
 ## What we built
 A Dockerfile for each service and `compose.yaml` that runs Redpanda, a one-shot `topics` job,
 ingest, trigger, ledger (and the sim on demand) on one Docker network. `just lab-containers` makes

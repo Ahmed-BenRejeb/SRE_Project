@@ -1,5 +1,32 @@
 # 06 · Redpanda: the Kafka log
 
+## Slowly, step by step
+
+```mermaid
+flowchart LR
+    P["producer<br/>(ingest)"]:::ing -->|"hash(key) % 3"| R0["partition 0<br/>0 1 2 3 4 5 …"]:::kaf
+    P --> R1["partition 1<br/>0 1 2 3 4 …"]:::kaf
+    P --> R2["partition 2<br/>0 1 2 3 4 5 6 …"]:::kaf
+    R0 & R1 & R2 --> G1["group trigger<br/>bookmark per partition"]:::trg
+    R0 & R1 & R2 --> G2["group ledger<br/>its own bookmarks"]:::led
+    classDef sim fill:#dbeafe,stroke:#257de0,stroke-width:2px,color:#0b2a55
+    classDef ing fill:#ffe8d9,stroke:#f47230,stroke-width:2px,color:#5a2300
+    classDef kaf fill:#d5f5ec,stroke:#00a383,stroke-width:2px,color:#00392c
+    classDef trg fill:#dcf5dc,stroke:#008a17,stroke-width:2px,color:#063d0c
+    classDef led fill:#f7ead0,stroke:#9a6400,stroke-width:2px,color:#3d2800
+    classDef k8s fill:#e9e3ff,stroke:#6a4ce2,stroke-width:2px,color:#24135c
+    classDef file fill:#e6e9f1,stroke:#5b6b8c,stroke-width:2px,color:#1d2433
+    classDef bad fill:#fde2e2,stroke:#dc3c3d,stroke-width:2px,color:#5c0c0c
+    classDef ok fill:#dcf5dc,stroke:#0a9a20,stroke-width:2px,color:#063d0c
+```
+
+1. **A log, not a queue.** Messages are appended at the end and stay there (for 7 days). Reading doesn't remove anything.
+2. **Offsets.** Each message gets a number in its partition: 0, 1, 2… A reader only needs to remember "the next number I should read".
+3. **Partitions.** The topic is split into 3 separate logs so 3 readers could work in parallel. The message key decides which one: same key → same partition → kept in order.
+4. **Consumer groups.** A group is a team of readers sharing the work: each partition goes to exactly one member. Each group keeps its own bookmarks, so the trigger and the ledger read the same data independently.
+5. **Lag.** The newest offset minus a group's bookmark = how far behind that group is. That's the number you watch.
+6. **Replay.** Move a bookmark back and the group reads history again. That's how you reprocess after fixing a bug.
+
 ## What we built
 A single Redpanda broker (Kafka-compatible, one C++ binary) in a container, and the topic
 `raw-events` with **3 partitions**. Started by the lab (Start on the Redpanda node), which runs
