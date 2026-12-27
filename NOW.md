@@ -30,7 +30,7 @@ makes this feel impossible. Do them one at a time.
 - [x] **5. D2 worker pool** (Go drill, tutor mode). Short, and it prepares you for step 7.  ✓ 1 → 16 workers: 9.9k → 38.8k/s; MaxIdleConnsPerHost=2 halves it.
 - [x] **6. Redpanda in one `docker run`.** Produce and consume one message by hand with `rpk`.
 - [x] **7. ingest → Redpanda.** ingest produces to `raw-events`.  ✓ acks=all: 50k → 16k/s at 16 connections; Kafka count = ingest count.
-- [x] **8. trigger** (Python) consumes and builds the histogram in memory, then saves a PNG every  ✓ live == offline, 0 of 2,999 bins differ (500k events, also after kill -9). Full replay: pending.
+- [x] **8. trigger** (Python) consumes and builds the histogram in memory, then saves a PNG every  ✓ live == offline, 0 of 2,999 bins differ (500k events, also after kill -9). Full replay (27 Dec 2026): all 61,540,413 events, 24,067,843 pairs, MATCH bin for bin; ledger 0 lost, settled.
       N seconds. Done when the live plot matches the plot from step 1. 🎉 The pipeline works.
 
 ## Part C: move it to the cluster, one piece at a time

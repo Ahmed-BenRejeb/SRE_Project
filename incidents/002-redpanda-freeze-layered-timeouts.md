@@ -68,3 +68,19 @@ but that event was in Kafka: an idempotent producer can't cancel a record alread
 ingest service kept waiting after the sender's 5-second timeout had fired. It showed me that
 "failed" from a client's point of view doesn't mean "not stored", that timeouts must be layered, and
 why the pipeline needs deduplication by event ID.
+
+## Seen again: full replay, 27 Dec 2026 (not provoked)
+Facts only, from the session; the "why" is still open (Ahmed: hypothesis first).
+- During the last 38.1M events of the full replay (d2 × 16 → ingest on k3d, ~6,000 events/s), the
+  sender reported **80 failed** requests (no 202), 0 rejected.
+- The ledger, settled, over all 61,540,413 ids: **26 lost before Kafka** (ids 60,336,183–186 and
+  61,308,361–382), 0 lost after Kafka. So 54 of the 80 "failed" were stored anyway (reply lost:
+  same pattern as above and incident 003).
+- ingest's own counter: `produce_failed=26`, in two steps: 0 → 4 at 21:09:04 UTC (throughput
+  dropped to 0 for ~1 s) and 4 → 26 at 21:12:38 UTC (**0 events accepted for 6 s**, 21:12:32–38).
+- Redpanda logged, each time right as the stall began:
+  `WARN storage - disk_log_appender.cc:107 - Segment roll lock contested for {kafka/raw-events/1}`
+  (21:09:03.096 and 21:12:37.780).
+- The 26 were resent with `just replay-gaps`; afterwards: 0 lost, 24,067,843 pairs, MATCH.
+- Open questions: what is a segment roll and why would its lock stall produces for seconds? Why
+  partition 1 both times? Does the shared laptop disk (the trigger's fsync, local-path PVs) matter?
