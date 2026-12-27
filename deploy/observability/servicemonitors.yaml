@@ -43,3 +43,15 @@ spec:
     matchLabels: {app: ledger}
   endpoints:
     - {port: http, path: /metrics, interval: 15s}
+---
+# Step 13. MinIO's cluster metrics (bucket sizes, object counts, S3 request rates and errors).
+# Public because the Deployment sets MINIO_PROMETHEUS_AUTH_TYPE=public (lab only).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: minio
+spec:
+  selector:
+    matchLabels: {app: minio}
+  endpoints:
+    - {port: s3, path: /minio/v2/metrics/cluster, interval: 15s}

@@ -1,0 +1,82 @@
+# Step 13: object storage with the S3 API. The trigger writes Parquet files here:
+#   s3://tier0/dimuons/part-00000000.parquet, part-00000001.parquet, ...
+# One replica, one disk: no erasure coding, no redundancy. Lose the PV and the files are gone
+# (they can be rebuilt by reprocessing Kafka, as long as Kafka still has the events).
+#
+# Credentials: a plain Secret in git, because this is a lab. In a real cluster it would come from a
+# vault (External Secrets / Sealed Secrets) and the trigger would get its own key, not root's.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: minio-creds
+type: Opaque
+stringData:
+  MINIO_ROOT_USER: tier0
+  MINIO_ROOT_PASSWORD: tier0-lab-only
+  # The same pair under the names every S3 client reads (the trigger's pyarrow, boto3, aws cli...)
+  AWS_ACCESS_KEY_ID: tier0
+  AWS_SECRET_ACCESS_KEY: tier0-lab-only
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: minio
+  labels: {app: minio}
+spec:
+  serviceName: minio
+  replicas: 1
+  selector:
+    matchLabels: {app: minio}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      securityContext:
+        runAsUser: 65532           # the Chainguard image's non-root user
+        runAsGroup: 65532
+        fsGroup: 65532             # kubelet makes the volume writable for this group
+      containers:
+        - name: minio
+          # MinIO built from source by Chainguard (MinIO stopped publishing free images in 2025).
+          # Pinned by digest: the tag "latest" moves, a digest is the exact bytes. Upgrading = a commit.
+          image: cgr.dev/chainguard/minio@sha256:a983f12acfd924339915814eac52147034055aaf58d3f1374f1f51dd4a1bc8e9
+          args: ["server", "/data"]
+          envFrom:
+            - secretRef: {name: minio-creds}
+          env:
+            - {name: MINIO_PROMETHEUS_AUTH_TYPE, value: public}   # Prometheus scrapes without a token
+          ports:
+            - {name: s3, containerPort: 9000}
+          # MinIO's own health endpoints: live = the process answers; ready = it can serve requests
+          # (disk usable). Not ready -> the Service stops sending it traffic.
+          livenessProbe:
+            httpGet: {path: /minio/health/live, port: s3}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: s3}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 5Gi}   # ~24M rows x 10 columns, zstd: expect ~1 GB for the full dataset
+---
+# ClusterIP for the trigger (http://minio:9000) + NodePort 30910 so lake_check.py and the lab can
+# read the bucket from your laptop.
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  labels: {app: minio}
+spec:
+  type: NodePort
+  selector: {app: minio}
+  ports:
+    - {name: s3, port: 9000, targetPort: s3, nodePort: 30910}

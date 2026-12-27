@@ -472,6 +472,7 @@ class Lab:
             try:
                 k = next((x["kafka"] for x in self.load_pipeline().get("nodes", []) if x.get("kafka")), None)
                 env = dict(os.environ, TOPIC=k["topic"] if k else "raw-events")   # compose.yaml reads ${TOPIC}
+                env.update(spec.get("env", {}))     # e.g. the trigger's MinIO credentials (step 13)
                 p = subprocess.Popen(spec["cmd"], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             except OSError as e:
                 return f"{nid}: {e}"

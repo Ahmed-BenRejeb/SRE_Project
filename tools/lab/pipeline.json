@@ -14,7 +14,9 @@
     "      histogram_url: GET returning {lo, hi, counts} (log bins): shown as the live spectrum panel,",
     "      code: keys of the CODE table in index.html: hovering the node shows that code, live from the repo,",
     "      report_url: GET ?start=&count= returning a ledger reconciliation: shown in the Ledger panel,",
-    "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N')."
+    "edge: from, to, label, rate (sim_sent | http | oha | <node>.<counter>), fates (show failed/rejected), mode, future ('step N').",
+    "lake (step 13): the MinIO node's counters come from the trigger's GET /lake (files, rows, pending): the writer knows what it wrote and what is still waiting.",
+    "process.env: extra environment variables for that process (e.g. the trigger's MinIO keys)."
   ],
   "nodes": [
     {
@@ -144,9 +146,15 @@
         "cmd": [
           ".venv/bin/python",
           "-u",
-          "trigger.py"
+          "trigger.py",
+          "--s3-endpoint",
+          "http://localhost:9000"
         ],
-        "cwd": "trigger"
+        "cwd": "trigger",
+        "env": {
+          "AWS_ACCESS_KEY_ID": "tier0",
+          "AWS_SECRET_ACCESS_KEY": "tier0-lab-only"
+        }
       },
       "stats_url": "http://localhost:8092/stats",
       "histogram_url": "http://localhost:8092/histogram",
@@ -212,7 +220,8 @@
         "tr.checkpoint",
         "tr.save",
         "df.trigger",
-        "k.trig"
+        "k.trig",
+        "tr.flush"
       ]
     },
     {
@@ -227,7 +236,7 @@
       "id": "ledger",
       "label": "ledger (T00.5)",
       "color": "ledger",
-      "col": 5,
+      "col": 4,
       "row": 1,
       "sub": "every event_id, every hop",
       "process": {
@@ -302,6 +311,75 @@
           ]
         }
       }
+    },
+    {
+      "id": "minio",
+      "label": "MinIO · Parquet",
+      "color": "lake",
+      "col": 5,
+      "row": 1,
+      "sub": "s3://tier0/dimuons",
+      "process": {
+        "cmd": [
+          "docker",
+          "compose",
+          "up",
+          "--no-log-prefix",
+          "minio"
+        ],
+        "stop_cmd": [
+          "docker",
+          "compose",
+          "stop",
+          "minio"
+        ],
+        "kill_cmd": [
+          "docker",
+          "compose",
+          "kill",
+          "-s",
+          "SIGKILL",
+          "minio"
+        ]
+      },
+      "stats_url": "http://localhost:8092/lake",
+      "primary": "files",
+      "code": [
+        "tr.flush",
+        "lake.put",
+        "lake.why",
+        "tr.backp",
+        "k.minio"
+      ],
+      "k8s": {
+        "stats_url": "http://{node}:30092/lake",
+        "process": {
+          "cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/minio",
+            "--replicas=1"
+          ],
+          "stop_cmd": [
+            "kubectl",
+            "--context",
+            "k3d-dev",
+            "-n",
+            "tier0",
+            "scale",
+            "statefulset/minio",
+            "--replicas=0"
+          ],
+          "kill_cmd": [
+            "lab:crikill",
+            "app=minio"
+          ]
+        }
+      }
     }
   ],
   "edges": [
@@ -355,6 +433,12 @@
       "to": "ledger",
       "label": "group ledger",
       "rate": "ledger.messages"
+    },
+    {
+      "from": "trigger",
+      "to": "minio",
+      "label": "PUT Parquet",
+      "rate": "minio.rows"
     }
   ]
 }

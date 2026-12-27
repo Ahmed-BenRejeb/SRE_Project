@@ -94,3 +94,10 @@ replay-gaps url="http://172.28.0.5:30090/events":
 compare-k8s:
     kubectl --context k3d-dev -n tier0 cp -c trigger trigger-0:/state/checkpoint.npz /tmp/tier0-ck.npz
     cd trigger && uv run compare.py --checkpoint /tmp/tier0-ck.npz
+
+# Step 13: read every Parquet file in MinIO and check it against the trigger (4 checks, MATCH/MISMATCH)
+lake-check:
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py
+
+lake-check-k8s node="172.28.0.5":
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py --trigger http://{{node}}:30092 --s3-endpoint http://{{node}}:30910

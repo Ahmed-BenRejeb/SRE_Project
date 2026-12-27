@@ -69,10 +69,28 @@ services:
       # from the same file. Delete the container and the histogram survives. (k8s: a PVC.)
       - ${TRIGGER_STATE:-./trigger/state}:/app/trigger/state
       - ${TRIGGER_IMG:-./docs/img}:/app/docs/img
+    environment:                        # step 13: the Parquet lake (credentials = minio's below, lab only)
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: tier0
+      AWS_SECRET_ACCESS_KEY: tier0-lab-only
     depends_on:
       topics:
         condition: service_completed_successfully
     stop_grace_period: 15s
+
+  # Step 13: object storage, S3 API. MinIO built from source by Chainguard (MinIO stopped publishing
+  # its own free images in 2025), pinned by digest so the bytes you run never change under you.
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:a983f12acfd924339915814eac52147034055aaf58d3f1374f1f51dd4a1bc8e9
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: tier0
+      MINIO_ROOT_PASSWORD: tier0-lab-only   # a lab password in git; real clusters: a Secret from a vault
+      MINIO_PROMETHEUS_AUTH_TYPE: public    # /minio/v2/metrics/* without a bearer token
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+    volumes:
+      - minio-data:/data
 
   # T00.5 ledger: same image as the trigger, different program. Own checkpoint in the same state dir.
   ledger:
@@ -97,5 +115,7 @@ services:
       - ./data:/app/data:ro              # the 2.2 GB ROOT file, read-only, not baked into the image
 
 volumes:
+  minio-data:
+    name: ${MINIO_VOLUME:-tier0-minio}
   redpanda-data:
     name: ${REDPANDA_VOLUME:-tier0-redpanda}   # the same volume the lab's `docker run` used: same data

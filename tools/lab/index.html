@@ -21,7 +21,7 @@
   --glow-1: #dfe9ff; --glow-2: #ffe9dc;
   /* one color per component, used everywhere: flow, tiles, charts, logs */
   --file: #5b6b8c; --sim: #257de0; --pool: #d6407f; --ingest: #f47230;
-  --kafka: #00a383; --trigger: #008a17; --ledger: #9a6400; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
+  --kafka: #00a383; --trigger: #008a17; --ledger: #9a6400; --lake: #b8326f; --oha: #6a4ce2; --future: #a3a9c2; --ref: #8a8fa8;
   /* status, never used as a component color */
   --good: #0a9a20; --warn: #e09a00; --crit: #dc3c3d; --crit-soft: #fff4f4;
   --mono: "JetBrains Mono", ui-monospace, monospace;
@@ -33,7 +33,7 @@
   --text: #e9ebf5; --text-2: #9aa0bd; --text-3: #5f6684; --grid: #222740; --edge: #3a405c;
   --glow-1: #16224a; --glow-2: #2a1a20;
   --file: #8796b5; --sim: #338ced; --pool: #e24d8b; --ingest: #e76624;
-  --kafka: #00a888; --trigger: #0aac23; --ledger: #d9a23a; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
+  --kafka: #00a888; --trigger: #0aac23; --ledger: #d9a23a; --lake: #e86aa6; --oha: #9887ef; --future: #4d5372; --ref: #7a809e;
   --good: #0aac23; --warn: #fbb315; --crit: #eb6263; --crit-soft: #2a1719;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
 }
@@ -372,6 +372,9 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
         <li><b>GitOps fights back.</b> <code>kubectl -n tier0 set image deploy/ingest ingest=busybox</code>, then watch ArgoCD put it back (selfHeal). Why doesn't it undo the lab's replica changes?</li>
         <li><b>Grafana (step 12).</b> Open the Tier-0 dashboard (link in "Inside Kubernetes"). Run d2 × 16: do the three lines of "Events per second at each hop" sit on top of each other? Now ☠ kill -9 ingest: which panels show it, and how fast?</li>
         <li><b>Where does ingest's time go?</b> In "Ingest latency", compare "request p99" with "waiting for Redpanda p99". If they're almost equal, what is the bottleneck, and what would you change first?</li>
+        <li><b>Step 13 · the lake.</b> After a few minutes of events, run <code>just lake-check</code> (or <code>just lake-check-k8s</code>): files, rows, and the 4 checks. Why must "histogram(files) + histogram(pending)" equal the live histogram <i>bin by bin</i>, not just in total?</li>
+        <li><b>Crash between PUT and checkpoint.</b> Run the trigger with <code>--fault-crash-after-put 3</code>: it dies right after writing part-3. Restart it normally. What does the log say about part-3, and does <code>lake-check</code> find a duplicate? What would happen if the file name had the time in it?</li>
+        <li><b>MinIO down.</b> Stop MinIO while events flow. Watch the MinIO card: errors, pending rows, then "paused". Where is the backlog now (look at the topic view's lag)? Start MinIO again: how long does the first PUT take?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -642,13 +645,15 @@ function renderFlow() {
     let d;
     if (a.row === b.row && b.col === a.col + 1) d = `M${a.x + a.w},${a.cy} L${b.x},${b.cy}`;
     else if (a.row === b.row) { const top = a.y - 34; d = `M${a.x + a.w},${a.cy - 30} C${a.x + a.w + 70},${top} ${b.x - 70},${top} ${b.x},${b.cy - 30}`; }
+    else if (a.col === b.col) d = `M${a.cx},${a.y + a.h} L${b.cx},${b.y}`;   // straight down (trigger → MinIO)
     else d = `M${a.x + a.w},${a.cy} C${a.x + a.w + 120},${a.cy} ${b.x - 110},${b.cy + 30} ${b.x},${b.cy + 30}`;
     const future = !!(byId[e.from].future || byId[e.to].future || e.future);
     const p = el('path', {d, class: 'edge' + (future ? ' future' : '')}, edgeLayer);
     if (!future && e.to !== 'file') p.setAttribute('marker-end', 'url(#arrow)');
     const len = p.getTotalLength(), mid = p.getPointAtLength(len / 2);
-    const rate = el('text', {class: 'rate', x: mid.x, y: mid.y - 9, 'text-anchor': 'middle', fill: colorOf(byId[e.from])}, labelLayer, '');
-    const lab = e.label ? el('text', {class: 'small', x: mid.x, y: mid.y + 17, 'text-anchor': 'middle'}, labelLayer, e.label) : null;
+    const vert = a.col === b.col && a.row !== b.row;   // vertical edge: rate left of the line, label right
+    const rate = el('text', {class: 'rate', x: vert ? mid.x - 8 : mid.x, y: vert ? mid.y + 4 : mid.y - 9, 'text-anchor': vert ? 'end' : 'middle', fill: colorOf(byId[e.from])}, labelLayer, '');
+    const lab = e.label ? el('text', {class: 'small', x: vert ? mid.x + 8 : mid.x, y: vert ? mid.y + 4 : mid.y + 17, 'text-anchor': vert ? 'start' : 'middle'}, labelLayer, e.label) : null;
     edges.push({spec: e, el: p, len, rateEl: rate, labEl: lab, future, color: colorOf(byId[e.from]), acc: 0, active: true});
   }
   // failed bucket under the target of the fates edges
@@ -1207,15 +1212,15 @@ function renderTopic(s) {
 // key: [title, file, a line that starts the snippet (first match), how many lines]
 const CODE = {
   'tr.parse':    ['trigger: is it a valid event? 2 muons, opposite charge?', 'trigger/trigger.py', 'def parse(raw: bytes):', 18],
-  'tr.apply':    ['trigger: one batch of messages → histogram', 'trigger/trigger.py', 'def apply_batch(', 33],
+  'tr.apply':    ['trigger: one batch of messages → histogram', 'trigger/trigger.py', 'def apply_batch(', 50],
   'tr.dedupe':   ['trigger: the "seen" list (dedupe by event_id)', 'trigger/trigger.py', 'if eid >= len(state.seen):', 9],
-  'tr.state':    ['trigger: the state that must survive a restart', 'trigger/trigger.py', 'class State:', 11],
+  'tr.state':    ['trigger: the state that must survive a restart', 'trigger/trigger.py', 'class State:', 19],
   'tr.save':     ['trigger: atomic save (tmp → fsync → rename → fsync dir)', 'trigger/trigger.py', 'def save(self, path: Path, topic: str)', 14],
   'tr.load':     ['trigger: load the checkpoint on startup', 'trigger/trigger.py', 'def load(cls', 12],
   'tr.consumer': ['trigger: Kafka consumer settings', 'trigger/trigger.py', 'consumer = Consumer({', 6],
   'tr.guard':    ['trigger: refuse a checkpoint from another topic history', 'trigger/trigger.py', 'Fail loudly if the checkpoint', 10],
   'tr.assign':   ['trigger: start each partition at the checkpoint offset', 'trigger/trigger.py', 'def on_assign(c, parts):', 6],
-  'tr.checkpoint':['trigger: checkpoint first, Kafka commit after', 'trigger/trigger.py', 'def checkpoint():', 16],
+  'tr.checkpoint':['trigger: checkpoint first, Kafka commit after', 'trigger/trigger.py', 'def checkpoint(final', 25],
   'tr.loop':     ['trigger: the main loop', 'trigger/trigger.py', 'while not stop.is_set():', 17],
   'tr.stop':     ['trigger: polite stop (final checkpoint, leave the group)', 'trigger/trigger.py', 'log("stopping: final checkpoint")', 8],
   'tr.signals':  ['trigger: SIGTERM / Ctrl-C handlers', 'trigger/trigger.py', 'stop = threading.Event()', 3],
@@ -1237,7 +1242,7 @@ const CODE = {
   'k.ing':       ['ingest Deployment', 'deploy/tier0/ingest.yaml', 'kind: Deployment', 46],
   'k.ing.init':  ['ingest initContainer: wait for Redpanda, create the topic', 'deploy/tier0/ingest.yaml', 'initContainers:', 13],
   'k.ing.svc':   ['ingest Service (NodePort 30090)', 'deploy/tier0/ingest.yaml', 'kind: Service', 12],
-  'k.trig':      ['trigger StatefulSet with its own disk', 'deploy/tier0/trigger.yaml', 'kind: StatefulSet', 51],
+  'k.trig':      ['trigger StatefulSet with its own disk', 'deploy/tier0/trigger.yaml', 'kind: StatefulSet', 59],
   'k.argo':      ['ArgoCD app: selfHeal, prune, ignore replicas', 'deploy/apps/tier0.yaml', 'syncPolicy:', 7],
   'k.kust':      ['kustomization: image tags = the deploy', 'deploy/tier0/kustomization.yaml', 'images:', 8],
   'just.push':   ['just push: build, tag with the commit, push', 'justfile', 'push *svcs', 16],
@@ -1253,6 +1258,17 @@ const CODE = {
   'led.hw':        ['ledger: only the main thread talks to Kafka (the deadlock we hit)', 'trigger/ledger.py', 'def refresh_hw():', 10],
   'in.fault':      ['ingest: fault injection for testing the ledger', 'ingest/main.go', 'if s.dropEvery > 0', 7],
   'tr.seen':       ['trigger: GET /seen (its seen list, packed)', 'trigger/trigger.py', 'elif self.path.split("?")[0] == "/seen":', 10],
+  'lake.schema':   ['lake.py: one row per selected pair (the Parquet schema)', 'trigger/lake.py', 'SCHEMA = pa.schema([', 11],
+  'lake.put':      ['lake.py: build the whole file, then one PUT', 'trigger/lake.py', 'def put(self, seq: int, rows: dict)', 14],
+  'lake.why':      ['lake.py: why the file name is only the sequence number', 'trigger/lake.py', 'Why the file name is ONLY', 5],
+  'tr.flush':      ['trigger: PUT first, then forget the rows (order matters)', 'trigger/trigger.py', 'def flush_lake()', 44],
+  'tr.lakedue':    ['trigger: when is a file due? (rows, age, shutdown)', 'trigger/trigger.py', 'def lake_due(final', 6],
+  'tr.lakestate':  ['trigger: pending rows live inside the checkpoint', 'trigger/trigger.py', '# Step 13. Rows selected but not yet', 9],
+  'tr.backp':      ['trigger: MinIO down → pause Kafka (backpressure)', 'trigger/trigger.py', '# Backpressure (step 13)', 13],
+  'lc.checks':     ['lake_check.py: the four checks against the bucket', 'trigger/lake_check.py', 'have = {s for s, _ in committed}', 22],
+  'k.minio':       ['MinIO StatefulSet (pinned by digest, health probes, PVC)', 'deploy/minio/minio.yaml', 'kind: StatefulSet', 56],
+  'k.trig.env':    ['trigger: S3 endpoint + keys from the Secret', 'deploy/tier0/trigger.yaml', '# Step 13: where to write', 8],
+  'co.minio':      ['compose.yaml: MinIO for the local lab', 'compose.yaml', '  minio:', 15],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1263,6 +1279,7 @@ const SLIDE_CODE = {
   s9: [['df.trigger'], ['df.trigger', 'df.ingest'], ['co.redpanda'], ['co.trigger'], ['df.trigger', 'tr.signals']],
   ledger: [['led.apply', 'led.reconcile', 'tr.seen', 'led.report'], ['in.fault', 'led.reconcile'], ['tr.metrics', 'in.metrics']],
   s12: [['in.metrics', 'in.mux', 'tr.mexpose'], ['in.metrics', 'tr.metrics'], ['k.sm', 'k.mon'], ['tr.metrics']],
+  s13: [['lake.schema', 'lc.checks'], ['tr.flush', 'lake.why', 'lake.put', 'tr.lakestate'], ['tr.backp', 'tr.lakedue'], ['lc.checks', 'k.minio', 'k.trig.env']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2103,6 +2120,85 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  const step13 = [
+    { title: '1 · Rows or columns? Why Parquet',
+      text: ['The trigger now also <b>keeps</b> what it selected: one row per opposite-charge pair, 10 columns (event_id, partition, offset, mass, and pt/η/φ of both muons). The histogram is a summary; these rows are the data you can re-analyse later.',
+             'A CSV/JSON file stores <b>row after row</b>: to read only the masses you still read every byte of every row. <b>Parquet</b> stores <b>column after column</b> (in row groups): reading <code>mass</code> reads only the mass bytes.',
+             'Columns also compress better: neighbouring values look alike (all masses, all φ angles). We use <b>zstd</b>. CERN\'s ROOT files are columnar for exactly these two reasons.',
+             'Measured: <code>lake_check.py</code> reads <b>2 of the 10 columns</b> (event_id, mass) to check every file.'],
+      draw(t) {
+        const T = t % 12, cols = ['event_id', 'part', 'offset', 'mass', 'pt1', 'eta1', 'phi1', 'pt2', 'eta2', 'phi2'], cw = 50, nr = 5;
+        tx('row layout (CSV, JSON)', 300, 30, C('--text'), 13, 800); tx('column layout (Parquet)', 900, 30, C('--text'), 13, 800);
+        const want = T > 4;
+        // row layout: the file is row 0 (10 values), then row 1... reading = left to right, top to bottom
+        for (let r = 0; r < nr; r++) for (let c = 0; c < cols.length; c++) {
+          const x = 50 + c * cw, y = 64 + r * 34, hit = want && c === 3, read = want && (T - 4) * 12 > r * 10 + c;
+          rr(x, y, cw - 4, 28, 4, read ? (hit ? soft('--lake', 70) : soft('--warn', 45)) : soft('--sim', 22), null);
+          if (r === 0) tx(cols[c], x + (cw - 4) / 2, 56, C('--text-2'), 9, 600);
+        }
+        // column layout: the file holds all event_ids, then all partitions, ... -> one line per column
+        for (let c = 0; c < cols.length; c++) {
+          const y = 48 + c * 21, hit = c === 3;
+          tx(cols[c], 700, y + 14, hit && want ? C('--lake') : C('--text-2'), 10, hit && want ? 800 : 600, 'right');
+          for (let r = 0; r < nr; r++) { const x = 710 + r * 50, read = want && hit && (T - 4) * 3 > r;
+            rr(x, y, 46, 17, 4, read ? soft('--lake', 70) : soft('--kafka', hit && want ? 30 : 16), null); }
+        }
+        tx('file order ↓ (one line = one column)', 1080, 155, C('--text-3'), 11, 600);
+        tx('file order → (one line = one row)', 300, 248, C('--text-3'), 11, 600);
+        if (want) { tx('to get the masses: read everything', 300, 280, C('--warn'), 12, 800); tx('to get the masses: read 1 line', 835, 280, C('--lake'), 12, 800); }
+        status(want ? 'a query that needs 1 column of 10 reads ~1/10 of the bytes in Parquet' : 'the same 5 rows × 10 columns, stored two ways');
+      } },
+    { title: '2 · PUT first, checkpoint second, and a name that is only a number',
+      text: ['Pending rows wait in RAM <b>and inside the checkpoint</b>. When enough are waiting (100,000 rows or 60 s), at a checkpoint the trigger does: <b>① PUT</b> <code>part-&lt;seq&gt;.parquet</code> to MinIO, <b>② then</b> save the checkpoint with seq+1 and the rows forgotten.',
+             'Crash between ① and ②: MinIO has part-3, but the checkpoint still says "next is part-3, here are the pending rows". The restarted trigger writes part-3 <b>again</b>, same name, so it <b>overwrites</b> the orphan. No duplicate.',
+             'That only works because the name is <b>just the sequence number</b>. Put the time in the name and the retry lands next to the orphan: every row twice.',
+             'The reverse order (checkpoint, then PUT) is worse: a crash in between forgets rows that never reached MinIO = <b>lost</b>. Measured (drill): crash right after part-3 → restart logged "overwrote part-00000003"; 45,000 events → 17,031 rows, <b>0 duplicates</b>.'],
+      draw(t) {
+        const T = t % 16;
+        box(40, 100, 200, 110, 'trigger', '--trigger', T < 6 ? 'pending rows…' : T < 8 ? '☠ killed' : 'restart: seq = 3');
+        box(470, 40, 260, 100, 'MinIO', '--lake', 's3://tier0/dimuons/');
+        box(470, 190, 260, 100, 'checkpoint (disk)', '--file', T < 12 ? 'seq = 3 · pending rows' : 'seq = 4 · pending = []');
+        const files = [['part-0', 1], ['part-1', 1], ['part-2', 1]];
+        if (T > 4) files.push(['part-3', T >= 9 && T < 11 ? 2 : 1]);
+        files.forEach(([n, s], i) => { const x = 770 + i * 100; rr(x, 65, 90, 50, 8, s === 2 ? soft('--warn', 60) : soft('--lake', 35), s === 2 ? C('--warn') : null, 2); tx(n, x + 45, 95, C('--text'), 12, 700); });
+        if (T > 3 && T < 6) { arrow(242, 130, 468, 90, C('--lake')); tx('① PUT part-3', 355, 96, C('--lake'), 12, 800); }
+        if (T >= 6 && T < 8.5) tx('☠ crash before ②', 355, 245, C('--crit'), 14, 800);
+        if (T >= 9 && T < 11) { arrow(242, 130, 468, 90, C('--warn')); tx('① PUT part-3 again → overwrite', 355, 96, C('--warn'), 12, 800); }
+        if (T >= 11) { arrow(242, 170, 468, 240, C('--file')); tx('② checkpoint seq = 4', 355, 232, C('--text'), 12, 800); }
+        status(T < 6 ? 'normal flush: file first…' : T < 9 ? 'crash: part-3 exists but the checkpoint never heard of it (an orphan)' : T < 11 ? 'same seq → same name → the orphan is replaced, not duplicated' : '0 duplicates, 0 lost: lake_check says MATCH', T >= 11 ? '--good' : undefined);
+      } },
+    { title: '3 · MinIO down: let Kafka hold the backlog',
+      text: ['If a PUT fails, the trigger keeps the rows (in RAM and in each checkpoint) and tries again at the next checkpoint. The histogram keeps updating.',
+             'But rows pile up. Past <code>--lake-max-pending</code> the trigger <b>pauses</b> its partitions: <code>consume()</code> still runs, so it stays in the group and keeps retrying, but it reads nothing new.',
+             'The backlog then waits in <b>Kafka</b> (a durable log, made for exactly this) as consumer <b>lag</b>, instead of in our RAM until we get OOMKilled. That is <b>backpressure</b>: a slow consumer slows its input instead of dropping data or exploding.',
+             'Measured (drill, cap 3,000): 3 failed PUTs → 3,004 pending → <b>PAUSED</b>, Kafka lag 6,684. MinIO back → first PUT took <b>4,408 ms</b> (the whole trigger waited: the cost of writing in-process), then resumed, MATCH.'],
+      draw(t) {
+        const T = t % 16, down = T > 2 && T < 11, cap = 3000;
+        const pend = T < 2 ? 400 : T < 8 ? Math.min(cap, 400 + (T - 2) * 700) : T < 11 ? cap : Math.max(0, cap - (T - 11) * 2500);
+        const lag = T < 6 ? 0 : T < 11 ? (T - 6) * 1400 : Math.max(0, 7000 - (T - 11) * 2200), paused = pend >= cap && T < 11.5;
+        box(40, 90, 220, 110, 'Redpanda', '--kafka', `lag ${Math.round(lag).toLocaleString()}`);
+        box(480, 90, 220, 110, 'trigger', '--trigger', paused ? '⏸ paused' : 'reading');
+        box(920, 90, 220, 110, 'MinIO', down ? '--crit' : '--lake', down ? '✗ down' : 'up');
+        arrow(262, 145, 478, 145, paused ? C('--future') : C('--kafka')); arrow(702, 145, 918, 145, down ? C('--crit') : C('--lake'));
+        rr(480, 230, 220, 16, 6, C('--grid'), null); rr(480, 230, 220 * pend / cap, 16, 6, soft(pend >= cap ? '--crit' : '--warn', 70), null);
+        tx(`pending rows ${Math.round(pend).toLocaleString()} / ${cap.toLocaleString()}`, 590, 270, C('--text'), 12, 700);
+        rr(40, 230, 220, 16, 6, C('--grid'), null); rr(40, 230, Math.min(220, 220 * lag / 7000), 16, 6, soft('--kafka', 70), null);
+        tx('the backlog waits here, on disk', 150, 270, C('--text-2'), 12, 600);
+        status(!down && T < 2 ? 'normal' : down && !paused ? 'PUTs fail: rows kept, retried every checkpoint' : paused && down ? 'cap reached: partitions paused, lag grows in Kafka' : 'MinIO back: one slow PUT, then resume and drain', paused ? '--crit' : undefined);
+      } },
+    { title: '4 · The proof: read the bucket, don\'t trust the counters',
+      text: ['<code>just lake-check</code> (or <code>lake-check-k8s</code>) reads <b>every</b> file in the bucket and checks it against the trigger, which reports counters and histogram from one instant (one lock):',
+             '① parts 0…next-1 exist, <b>no gap</b> · ② <b>no event_id in two files</b> · ③ rows in files = rows the checkpoint recorded · ④ histogram(files) + histogram(pending) = live histogram, in <b>every one of the 2,999 bins</b>.',
+             'Why bins and not row counts? Pairs below 0.25 GeV or above 300 GeV are rows in the files but in no histogram bin. Our first version compared totals and was off by 6: the checker\'s bug, not the lake\'s.',
+             'Pairs counted before the lake existed show as <code>missing</code> (only in the histogram). After a fresh reprocess, missing = 0 and ④ is exact.'],
+      draw(t) {
+        const T = t % 10, rows = [['parts 0..next-1, no gap', 'a file the checkpoint counts but MinIO lacks'], ['no event_id in two files', 'an orphan that was not overwritten'], ['rows in files == rows in checkpoint', 'a PUT counted twice, or never'], ['hist(files) + hist(pending) == live, every bin', 'any disagreement with what the trigger counted']];
+        rows.forEach(([a, b], i) => { const y = 30 + i * 62, on = T > 1 + i * 1.2; rr(60, y, 1080, 50, 8, on ? soft('--good', 18) : C('--grid'), C('--border'), 1);
+          tx(on ? '✓' : '…', 90, y + 31, on ? C('--good') : C('--text-3'), 16, 800); tx(a, 120, y + 31, C('--text'), 13, 800, 'left'); tx('catches: ' + b, 620, y + 31, C('--text-2'), 12, 600, 'left'); });
+        status(T > 6 ? 'MATCH: the bucket says the same thing as the histogram' : 'reading 2 of 10 columns from every file…', T > 6 ? '--good' : undefined);
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
@@ -2110,6 +2206,7 @@ async function renderCode(el, keys, sel, pinned) {
     {id: 'k8s', label: 'Steps 10–11 · Kubernetes', h2: 'Steps 10–11: Kubernetes and GitOps', slides: stepK},
     {id: 's12', label: 'Step 12 · metrics', h2: 'Step 12: Prometheus and Grafana', slides: step12},
     {id: 'ledger', label: 'T00.5 · ledger', h2: 'T00.5: the ledger and SLOs', slides: stepL},
+    {id: 's13', label: 'Step 13 · Parquet lake', h2: 'Step 13: MinIO and Parquet, slowly', slides: step13},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;

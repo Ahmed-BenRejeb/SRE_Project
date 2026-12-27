@@ -8,5 +8,6 @@ dependencies = [
     "matplotlib>=3.11.2",
     "numpy>=2.5.5",
     "prometheus-client>=0.27.0",
+    "pyarrow>=27.0.0",
     "uproot>=5.7.8",
 ]
