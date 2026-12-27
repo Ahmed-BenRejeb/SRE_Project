@@ -14,4 +14,4 @@ images:
     newTag: 85af56d
   - name: tier0-trigger
     newName: ctlptl-registry:5000/tier0-trigger
-    newTag: a9183e3
+    newTag: 16c7f1a
