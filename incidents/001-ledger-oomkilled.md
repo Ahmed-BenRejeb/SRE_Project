@@ -30,13 +30,17 @@ Control-plane events at the same time: `Readiness probe failed: … context dead
 | 23:56:38 | readiness probe times out (`/stats` took > 1 s) |
 | ~23:57 | container exits 137, reason **OOMKilled** (limit 512 Mi); kubelet restarts it |
 | 23:57:25 | restarted, resumes from its checkpoint |
-| next ~30 min | cause found by measuring the reconciliation's memory (below); fix deployed |
+| ~00:00 | first fix deployed (chunked reconcile): **OOMKilled again** one minute after start |
+| ~00:03 | read the container's cgroup: `memory.current` 326 Mi, `memory.peak` 512 Mi, anon 323 Mi while idle |
+| ~00:04 | second cause found (the id-span array) and fixed; peak 260 Mi over several cycles, 0 restarts |
 
 ## Hypotheses
 | # | Hypothesis | How I tested it | Result |
 |---|---|---|---|
 | 1 | The background reconciliation (every 30 s, over every id seen so far) allocates temporary arrays proportional to the window, and one of them is int64 (8 bytes/id) | `tracemalloc` peak of the old `reconcile()` on 8M and 15M ids | ✅ 152 MB at 8M ids, 285 MB at 15M (~19 bytes per id), growing with the window |
 | 2 | The probe timeouts are the same cause: big numpy work holds the GIL, so `/stats` answers late | probe timeouts coincide with the reconciliation | plausible, not isolated |
+| 3 | Hypothesis 1 is the *whole* cause | deployed the chunked fix | ❌ OOMKilled again after 1 min. Only half the story |
+| 4 | Something else stays allocated between cycles | cgroup `memory.stat`: 323 Mi **anon** while idle (expected ~135: 61.5 MB counts + Python + librdkafka) | ✅ `nz = np.flatnonzero(copies)` (to find the first and last id) = 8 bytes × 23.4M ids = 187 MB, kept alive by the loop variable |
 
 ## Root cause
 *(Ahmed: rewrite.)* `reconcile()` compared the two books over the whole window at once. Every
@@ -50,6 +54,8 @@ the OOM killer, which Kubernetes reports as exit code 137, reason OOMKilled.
 - Reconcile in **chunks of 4M ids**, accumulating the counts: peak memory no longer depends on the
   window size.
 - Count extra copies as `sum(copies) − ids present` (a single reduction), not with an int64 copy.
+- Find the first and last id seen by scanning in chunks (`id_span`), instead of
+  `np.flatnonzero` over all ids (an int64 index per id, 187 MB at 23.4M, ~490 MB at 61.5M).
 - Readiness probe `timeoutSeconds: 3` (default 1 s is too short while a reconciliation runs).
 
 Rejected: raising the memory limit. It would hide the bug until the next, bigger window (the full
@@ -62,10 +68,14 @@ replay is 61.5M ids), and the T00.5 constraint is that the ledger must not becom
 | reconcile peak extra memory, 15M-id window | 285 MB | 16 MB |
 | reconcile peak extra memory, 61.5M-id window | (would be ~1.2 GB) | 16 MB |
 | same answers on the self-test (100k ids, 1 % drop, 0.5 % dup) | 1,000 / 500 / 0 | 1,000 / 500 / 0 |
+| ledger pod, cgroup anon memory when idle (23.4M ids) | 323 Mi | 169 Mi |
+| ledger pod, cgroup `memory.peak` over several reconcile cycles | 512 Mi (limit) → OOMKilled | 260 Mi, 0 restarts |
 
 ## Read after
 - Kubernetes docs: "Resource Management for Pods and Containers" (requests vs limits, OOM kill)
-- Linux cgroup v2 memory controller: `memory.max` and the OOM killer
+- Linux cgroup v2 memory controller: `memory.max`, `memory.peak`, `memory.stat` (anon vs file) and the OOM killer.
+  Lesson: read the kernel's numbers (`memory.peak`, anon) instead of guessing from the code;
+  the first guess was only half right.
 
 ## What breaks at 100×
 100× the events (6 billion ids): one byte per id is 6 GB of ledger state on one pod. The design
