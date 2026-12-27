@@ -10,5 +10,6 @@ dependencies = [
     "prometheus-client>=0.27.0",
     "psycopg[binary]>=3.3.11",
     "pyarrow>=27.0.0",
+    "redis>=8.2.1",
     "uproot>=5.7.8",
 ]

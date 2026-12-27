@@ -26,7 +26,10 @@ SCHEMA = pa.schema([
     ("event_id", pa.int64()),
     ("partition", pa.int16()),
     ("offset", pa.int64()),
-    ("mass", pa.float32()),      # GeV, computed by the trigger exactly as for the histogram
+    # GeV. float64, NOT float32: it must be the exact value the trigger put in the histogram.
+    # pair_mass() returns float64; storing a float32 copy moved values sitting near a bin edge into
+    # the neighbouring bin (measured: 187 of 2,999 bins differed at 11.5M rows, totals equal).
+    ("mass", pa.float64()),
     ("pt1", pa.float32()), ("eta1", pa.float32()), ("phi1", pa.float32()),
     ("pt2", pa.float32()), ("eta2", pa.float32()), ("phi2", pa.float32()),
 ])

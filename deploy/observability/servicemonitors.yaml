@@ -68,3 +68,14 @@ spec:
     matchLabels: {cnpg.io/cluster: catalog}
   podMetricsEndpoints:
     - {port: metrics, interval: 15s}
+---
+# Step 15. The query API: requests, latency, cache hits/misses, file reads (one series per replica).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: api
+spec:
+  selector:
+    matchLabels: {app: api}
+  endpoints:
+    - {port: http, path: /metrics, interval: 5s}

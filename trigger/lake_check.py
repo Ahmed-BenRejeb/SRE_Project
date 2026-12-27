@@ -14,6 +14,9 @@ Step 14, with --catalog-dsn: the catalog (Postgres) is the commit point, so also
   6. each row's rows/bytes equal the real object's (row count from the Parquet footer, size from S3)
   7. catalog rows add up to the checkpoint's rows
 
+Step 15, with --api: the query API's histogram (no cut) must equal, in every bin, the histogram
+  of the committed files up to the API's as_of_seq, computed here independently  (check 8)
+
 Usage:  uv run lake_check.py [--trigger http://localhost:8092] [--s3-endpoint http://localhost:9000]
 Credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (the justfile sets the lab's).
 """
@@ -44,11 +47,13 @@ def main() -> int:
     ap.add_argument("--s3-bucket", default="tier0")
     ap.add_argument("--s3-prefix", default="dimuons")
     ap.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""))
+    ap.add_argument("--api", default="", help="e.g. http://localhost:8094 (step 15)")
     args = ap.parse_args()
 
     # The trigger first, the bucket second: a file written in between has part >= next_part and is
     # set aside below. /lake?hist=1 gives counters and histogram from the same instant (one lock).
     st = get(f"{args.trigger}/lake?hist=1")
+    api = get(f"{args.api}/histogram") if args.api else None   # before the bucket, so its files are all listed below
     hist = np.array(st["counts"], dtype=np.int64)
     if not st["enabled"]:
         print("the trigger runs without --s3-endpoint: no lake to check")
@@ -60,12 +65,13 @@ def main() -> int:
     committed = [(s, i) for s, i in zip(seqs, infos) if s < st["next_part"]]
     orphans = [s for s in seqs if s >= st["next_part"]]   # written, but its checkpoint never happened (yet)
 
-    ids, masses, real = [], [], {}     # real: seq -> (rows, bytes) as found in the bucket
+    ids, masses, real, per_file = [], [], {}, {}  # real: seq -> (rows, bytes) found in the bucket
     for s, info in committed:
         tb = lake.read(info.path, columns=["event_id", "mass"])
         real[s] = (tb.num_rows, info.size)
         ids.append(tb.column("event_id").to_numpy())
         masses.append(tb.column("mass").to_numpy())
+        per_file[s] = np.histogram(masses[-1], bins=BINS)[0]
     ids = np.concatenate(ids) if ids else np.empty(0, np.int64)
     masses = np.concatenate(masses) if masses else np.empty(0, np.float32)
     nbytes = sum(i.size for _, i in committed)
@@ -119,6 +125,14 @@ def main() -> int:
         unlisted = sorted(set(real) - set(cat))
         if unlisted:
             print(f"note: files without a catalog row (orphans, invisible to readers): {unlisted}")
+    if api:
+        upto = api["as_of_seq"]
+        mine = sum((per_file[s] for s in per_file if s <= upto), np.zeros(len(BINS) - 1, dtype=np.int64))
+        d = np.array(api["counts"], dtype=np.int64) - mine
+        print(f"api: {api['files']} files up to part {upto}, {api['pairs_in_cut']:,} pairs in range, "
+              f"cache {api['cache']}, redis {api['redis']}, {api['ms']} ms")
+        check("API histogram == histogram of the same files (computed here), every bin", not d.any(),
+              f"{int((d != 0).sum())} bins differ, total {int(d.sum()):+,}")
     print("MATCH" if ok else "MISMATCH")
     return 0 if ok else 1
 

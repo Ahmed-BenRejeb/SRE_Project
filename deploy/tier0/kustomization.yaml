@@ -5,6 +5,8 @@ resources:
   - ingest.yaml
   - trigger.yaml
   - ledger.yaml
+  - api.yaml
+  - redis.yaml
 # Manifests say "image: tier0-ingest"; kustomize rewrites it to the registry + an immutable tag.
 # `just push` builds the images, pushes them and updates the tags below. Committing that change
 # IS the deploy: ArgoCD sees the new tag in git and rolls the pods.
