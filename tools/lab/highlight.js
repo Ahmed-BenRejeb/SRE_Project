@@ -2,7 +2,7 @@
 // Syntax highlighting: highlight.js colours the whole snippet (so multi-line strings and comments
 // are understood), then we cut its HTML into lines, closing and reopening any <span> that crosses
 // a line break, so each line can get its own line number.
-const langOf = f => ({py: 'python', go: 'go', yaml: 'yaml', yml: 'yaml', json: 'json', toml: 'ini'})[f.split('.').pop()]
+const langOf = f => ({py: 'python', go: 'go', yaml: 'yaml', yml: 'yaml', json: 'json', toml: 'ini', md: 'markdown'})[f.split('.').pop()]
   || (f.endsWith('Dockerfile') ? 'dockerfile' : f.endsWith('justfile') ? 'bash' : null);
 function hlLines(text, file) {
   const lang = langOf(file), esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));

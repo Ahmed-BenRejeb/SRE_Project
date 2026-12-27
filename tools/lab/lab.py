@@ -724,6 +724,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(LAB.state(int(q.get("since", 0)), q.get("pv", "")))
         elif path == "/api/snippet":
             self._json(*snippet(parse_qs(query)))
+        elif path == "/api/guide":
+            # list of guide pages: file name + its first "# " heading
+            pages = []
+            for f in sorted(GUIDE.glob("*.md")):
+                first = next((l[2:].strip() for l in f.read_text().splitlines() if l.startswith("# ")), f.stem)
+                pages.append({"file": f.name, "title": first})
+            self._json(pages)
+        elif path.startswith("/api/guide/"):
+            name = path.rsplit("/", 1)[1]
+            f = GUIDE / name
+            if not re.fullmatch(r"[\w.-]+\.md", name) or not f.is_file():
+                return self._json({"error": "not found"}, 404)
+            body = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path in STATIC:
             body = (HERE / path.lstrip("/")).read_bytes()
             self.send_response(200)
@@ -773,7 +791,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": err}, 400 if err else 200)
 
 
-SNIPPET_FILES = {".py", ".go", ".yaml", ".yml", ".json", ".toml"}
+SNIPPET_FILES = {".py", ".go", ".yaml", ".yml", ".json", ".toml", ".md"}
+GUIDE = ROOT / "docs" / "guide"          # the project guide, one markdown file per step
 STATIC = {"/code-theme.css": "text/css", "/highlight.js": "text/javascript"}   # served from tools/lab/
 
 

@@ -1,0 +1,46 @@
+# 03 · detector-sim: replaying collisions as a live stream
+
+## What we built
+`detector-sim/sim.py` reads the ROOT file and emits one JSON event per line, **at a chosen rate**,
+either to stdout (a pipe) or by HTTP POST to ingest (`--url`). Progress goes to stderr every second.
+
+## How it works
+1. Read the file in chunks (uproot), turn each event into JSON only when it's about to be sent
+   (a generator), so there's no stall at startup.
+2. **Deadline pacing**: event *n* is due at `t0 + n/rate` on the monotonic clock. Sleep until then;
+   if late, send immediately (catch up) and report `max_lag`. Errors never accumulate.
+3. Stamp `sent_at_ns` (wall clock) right when sending.
+
+## Decisions
+| decision | why | alternative and its problem |
+|---|---|---|
+| deadline pacing | exact average rate even with jitter | "sleep 1/rate after each send" drifts: measured 4,989/s when asked for 10k/s |
+| monotonic clock for the schedule | immune to clock changes (NTP) | wall clock can jump backwards |
+| `HttpSink`: one keep-alive connection, **no retries** | a failure is counted, never hidden | retries create duplicates (handled later by dedupe) |
+| stdout block-buffered when unpaced, line-buffered when paced | throughput vs "visible the moment it's sent" | |
+
+## Try it
+```bash
+cd detector-sim
+uv run sim.py --rate 5 --limit 10                    # watch 5 events/s arrive
+uv run sim.py --rate 0 --limit 200000 > /dev/null    # max speed: ~74k events/s (stderr shows the rate)
+uv run sim.py --start 5000 --limit 3                 # event_ids 5000..5002, same output every time
+```
+
+## Break it
+| do this | expect | see it |
+|---|---|---|
+| `uv run sim.py --rate 5000 \| (sleep 5; cat > /dev/null)` | the pipe's 64 KB buffer fills (~300 events), then the sim **blocks**: `max_lag` climbs | stderr: lag grows — this is **backpressure** |
+| `uv run sim.py --rate 0 --limit 1000 --url http://localhost:9999/events` (nothing listening) | `failed=1000`, `accepted=0`: no retries, nothing hidden | stderr summary |
+| run the same `--start 5000 --limit 3` twice and compare (ignoring `sent_at_ns`) | identical: the replay is deterministic | `diff` |
+
+## Measured
+~73,800 events/s unpaced to stdout · `--rate 5000` exact (lines counted = sent) · deadline pacing
+exact at 10k/s and 500/s where naive pacing gave 4,989/s and 449/s.
+
+## Check
+1. What is backpressure, and where exactly does it come from when the sim writes to a pipe?
+2. Why does the sim stamp `sent_at_ns` with the wall clock but schedule with the monotonic clock?
+
+## Files
+`detector-sim/sim.py`

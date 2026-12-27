@@ -164,6 +164,21 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 .code-box pre span.ln { display: inline-block; width: 44px; padding-right: 10px; text-align: right; color: var(--text-3); user-select: none; }
 .code-box pre .cm { color: var(--text-3); font-style: italic; }
 #code-pin { margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; display: none; }
+/* project guide */
+#guide-card .gwrap { display: grid; grid-template-columns: 250px 1fr; gap: 18px; }
+#guide-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--border); padding-right: 10px; }
+#guide-list button { text-align: left; border: none; background: none; padding: 6px 8px; border-radius: 8px; font-size: 13px; color: var(--text-2); }
+#guide-list button.on { background: var(--surface-2); color: var(--text); font-weight: 700; box-shadow: inset 3px 0 0 var(--sim); }
+#guide-body { font-size: 14px; line-height: 1.6; max-height: 78vh; overflow: auto; padding-right: 8px; }
+#guide-body h1 { font-size: 22px; margin: 0 0 10px; } #guide-body h2 { font-size: 16px; margin: 22px 0 8px; text-transform: none; letter-spacing: 0; }
+#guide-body table { margin: 8px 0; table-layout: fixed; width: 100%; } #guide-body td { overflow-wrap: anywhere; } #guide-body th, #guide-body td { text-align: left; vertical-align: top; padding: 5px 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+#guide-body code { font-family: var(--mono); font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+#guide-body pre { position: relative; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; overflow-x: auto; }
+#guide-body pre code { background: none; padding: 0; font-size: 12px; line-height: 1.55; }
+#guide-body pre .cp { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 8px; }
+#guide-body blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--warn); color: var(--text-2); }
+#guide-body a.file { text-decoration: none; } #guide-body a.file code { color: var(--sim); }
+@media (max-width: 900px) { #guide-card .gwrap { grid-template-columns: 1fr; } #guide-list { border-right: none; } }
 .slide-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .slide-tabs button { padding: 4px 10px; font-size: 12px; }
 .slide-tabs button.on { background: var(--text); color: var(--surface); border-color: var(--text); }
@@ -177,6 +192,7 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
 </style>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/dockerfile.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <link rel="stylesheet" href="/code-theme.css">
 <script src="/highlight.js"></script>
 </head>
@@ -209,6 +225,14 @@ th { font-weight: 600; color: var(--text-2); font-size: 12px; }
     <div class="zoom-wrap" id="zw-flow"><div class="zoom-inner"><svg id="flow" viewBox="0 0 1340 300" role="img" aria-label="Pipeline diagram, drawn from tools/lab/pipeline.json"></svg></div></div>
     <p class="flow-note" id="flow-note">Drawn from <code>tools/lab/pipeline.json</code>. Ingest validates each event, produces it to Redpanda (acks=all), and answers 202 only after Redpanda acknowledged it (503 if the event couldn't be sent within 5 s; an event already in flight waits for Redpanda's answer). The trigger reads them as consumer group <code>trigger</code>, skips duplicate event_ids, and builds the live spectrum below.</p>
   </div>
+
+  <!-- ===== project guide: docs/guide/*.md, one page per step ===== -->
+  <section class="card" id="guide-card">
+    <div class="card-head"><h2 style="margin:0">Project guide: every step, its decisions, and how to break it</h2>
+      <span class="hint" style="margin:0">docs/guide/ · commands have a copy button · file names open the real file</span>
+      <button id="guide-toggle" style="margin-left:auto">hide</button></div>
+    <div class="gwrap" id="guide-wrap"><div id="guide-list"></div><div id="guide-body">loading…</div></div>
+  </section>
 
   <!-- ===== live topic view ===== -->
   <section class="card" id="topic-card">
@@ -537,6 +561,47 @@ async function pollSpectrum() {
   } catch { setText('spec-sum', 'trigger not running'); }
 }
 setInterval(pollSpectrum, 3000);
+
+/* ---------------- project guide ---------------- */
+(() => {
+  let pages = [], cur = null;
+  const FILE = /^(?:[\w.-]+\/)+[\w.-]+\.(?:py|go|ya?ml|json|toml|md)$|^(?:[\w.-]+\/)*(?:Dockerfile|justfile|compose\.yaml)$/;
+  function render(md) {
+    const body = $('guide-body');
+    if (!window.marked) { body.innerHTML = `<pre>${escH(md)}</pre>`; setTimeout(() => cur && show(cur), 800); return; }
+    body.innerHTML = marked.parse(md);
+    body.querySelectorAll('pre code').forEach(c => {
+      const lang = (c.className.match(/language-(\w+)/) || [])[1];
+      if (window.hljs) try { c.innerHTML = hljs.highlight(c.textContent, {language: lang && hljs.getLanguage(lang) ? lang : 'plaintext', ignoreIllegals: true}).value; } catch {}
+      const b = document.createElement('button'); b.className = 'cp'; b.textContent = 'copy';
+      b.onclick = () => { navigator.clipboard?.writeText(c.textContent); b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1200); };
+      c.parentElement.appendChild(b);
+    });
+    body.querySelectorAll(':not(pre) > code').forEach(c => {      // a repo file name → link to the full-file viewer
+      const t = c.textContent.trim();
+      if (FILE.test(t)) { const a = document.createElement('a'); a.className = 'file'; a.target = '_blank'; a.href = `/code?file=${encodeURIComponent(t)}`; c.replaceWith(a); a.appendChild(c); }
+    });
+    body.scrollTop = 0;
+  }
+  async function show(file) {
+    cur = file;
+    $('guide-list').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.f === file));
+    try { render(await (await fetch('/api/guide/' + file)).text()); try { localStorage.setItem('lab-guide', file); } catch {} }
+    catch { $('guide-body').textContent = 'could not load ' + file; }
+  }
+  async function init() {
+    try { pages = await (await fetch('/api/guide')).json(); } catch { $('guide-body').textContent = 'lab server too old: restart `just lab`'; return; }
+    if (!Array.isArray(pages)) { $('guide-body').textContent = 'lab server too old: restart `just lab`'; return; }
+    $('guide-list').innerHTML = pages.map(p => `<button data-f="${p.file}">${escH(p.title)}</button>`).join('');
+    $('guide-list').querySelectorAll('button').forEach(b => b.onclick = () => show(b.dataset.f));
+    let last = null; try { last = localStorage.getItem('lab-guide'); } catch {}
+    show(pages.some(p => p.file === last) ? last : pages[0].file);
+  }
+  const hidden = (() => { try { return localStorage.getItem('lab-guide-hidden') === '1'; } catch { return false; } })();
+  const setHidden = h => { $('guide-wrap').style.display = h ? 'none' : ''; $('guide-toggle').textContent = h ? 'show' : 'hide'; try { localStorage.setItem('lab-guide-hidden', h ? '1' : '0'); } catch {} };
+  $('guide-toggle').onclick = () => setHidden($('guide-wrap').style.display !== 'none');
+  setHidden(hidden); window.addEventListener('DOMContentLoaded', init);
+})();
 
 /* ---------------- ledger report (T00.5) ---------------- */
 setInterval(() => { $('ledger-card').style.display = (pipe?.nodes || []).some(n => n.report_url) ? '' : 'none'; }, 1000);

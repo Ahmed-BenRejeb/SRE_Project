@@ -78,6 +78,11 @@ cd trigger && uv run ledger.py report --url http://<node-ip>:30093 --start 0 --c
 ```
 Without Kubernetes: `docker compose up -d` (step 9), or `just lab` to run everything as local processes.
 
+## Project guide
+
+[`docs/guide/`](docs/guide/00-overview.md): one page per step, with the decisions, the mechanism, commands to
+try it, and commands to **break it** with what to expect. Also readable inside the lab ("Project guide" panel).
+
 ## Repository map
 
 | path | what |
