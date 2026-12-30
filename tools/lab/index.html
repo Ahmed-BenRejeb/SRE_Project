@@ -389,6 +389,7 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
         <li><b>Kill an API pod.</b> ☠ kill -9 on the query API card while you query every second: do any queries fail? (2 replicas behind one Service.) Then stop the catalog's replica: what does the API answer, and why (catalog-ro)?</li>
         <li><b>Step 16 · Tilt.</b> <code>just dev</code>, open <a href="http://localhost:10350" target="_blank">localhost:10350</a>. Click "send-20k-events", then "lake-check-dev". Now change the <code>/healthz</code> answer in <code>api.py</code> and save: how long until <code>curl localhost:18094/healthz</code> shows it? Why was there no image build?</li>
         <li><b>Tilt restarts are kill -9s.</b> Add a comment to <code>trigger.py</code> and save, then look at trigger-dev's log in Tilt: is there a "stopping: final checkpoint" line? Why is losing up to 5 s of state harmless here? (<code>just dev-down</code> when done.)</li>
+        <li><b>D3 · tests.</b> <code>just test-pg</code>: 27 Python + Go tests in seconds. Plant a bug (e.g. remove the dedupe check in <code>apply_batch</code>), predict which test fails, run, put it back. Then swap the order in <code>flush_lake()</code>: why does no test catch that one?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>

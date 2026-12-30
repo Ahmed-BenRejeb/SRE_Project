@@ -148,3 +148,17 @@ lake-check-dev node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0]
     cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
         --trigger http://localhost:18092 --s3-endpoint http://{{node}}:30910 --s3-prefix dev-dimuons \
         --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0" --catalog-table lake_files_dev --api http://localhost:18094
+
+# D3: all unit tests (Go + Python). The catalog tests skip without a Postgres: see test-pg.
+test:
+    cd ingest && go vet ./... && go test -count=1 ./...
+    cd trigger && uv run pytest -q
+
+# D3: the catalog tests too, against a throwaway Postgres container (deleted afterwards)
+test-pg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker run -d --rm --name tier0-test-pg -p 25433:5432 -e POSTGRES_USER=tier0 -e POSTGRES_PASSWORD=test -e POSTGRES_DB=tier0 postgres:17-alpine >/dev/null
+    trap 'docker stop tier0-test-pg >/dev/null' EXIT
+    until docker exec tier0-test-pg pg_isready -U tier0 >/dev/null 2>&1; do sleep 1; done
+    cd trigger && TEST_PG_DSN=postgresql://tier0:test@localhost:25433/tier0 uv run pytest -q

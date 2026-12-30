@@ -1,0 +1,37 @@
+# D3: run the tests on every push and pull request. Two jobs in parallel, each on a fresh VM.
+name: tests
+on:
+  push:
+  pull_request:
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: ingest}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: ingest/go.mod, cache-dependency-path: ingest/go.sum}
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...      # -race: the handler runs on many goroutines in prod
+
+  trigger:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: trigger}}
+    # A real Postgres next to the job, for the catalog's UPSERT tests (an UPSERT can't be mocked
+    # honestly). GitHub starts it before the steps and waits for the health check.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: tier0, POSTGRES_PASSWORD: test, POSTGRES_DB: tier0}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tier0" --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      TEST_PG_DSN: postgresql://tier0:test@localhost:5432/tier0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true, cache-dependency-glob: trigger/uv.lock}
+      - run: uv sync --frozen                 # includes the dev group (pytest), unlike the Docker image
+      - run: uv run pytest -v

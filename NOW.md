@@ -47,7 +47,7 @@ _Ahmed: add your one-line "what surprised me" next to each ticked step when you 
 - [x] 14. CNPG Postgres catalog (one row per file)  ✓ catalog = commit point (PUT → UPSERT → checkpoint), 2 instances, async replication left for T6. 159 rows = 159 objects (rows, bytes), survived a laptop reboot.
 - [x] 15. api serves the histogram  ✓ from the lake, with cuts, per-file Redis cache: 159 files cold ~1.5 s, warm 19 ms; Redis down → same counts. API == files, every bin.
 - [x] 16. Tilt for fast edit loops  ✓ dev copy in tier0-dev (own topic/prefix/table): api.py edit live in 2.6 s, trigger.py ~10 s; dev lake 8/8 checks.
-- [ ] D3 (tests), whenever you're tired and want an easy session
+- [x] D3 (tests), whenever you're tired and want an easy session  ✓ Go 22 cases (+ -race), Python 27 (catalog vs real Postgres), CI on every push; 4 planted bugs each caught by the right test.
 
 Then T00 is done and you move on to T00.5.
 
