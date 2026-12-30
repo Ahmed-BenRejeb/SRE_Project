@@ -1,7 +1,15 @@
-# Tier-0 SLOs (T00.5) — DRAFT
+# Tier-0 SLOs (T00.5)
 
-> **Status: draft written from measurements; Ahmed decides the targets.** Each "why" is a proposal
-> to argue with. Rewrite the reasons in your own words before an interview.
+> **Status: targets decided by Ahmed on 30 Dec 2026** (from the measurements below). The reasons are
+> the ones he picked; rewrite them in your own words before an interview.
+
+## Decided
+| # | SLO | Target | Status today |
+|---|---|---|---|
+| 1 | Completeness | **0 lost** per run (ledger, settled) | met: full replay 0 lost |
+| 2 | Freshness | **p99 < 2 s**, decided as *fix first* | **met after the fix** (incident 004): p99 99 ms at 2k/s, 235 ms at 5k/s (was 2.46 s / 1.76 s) |
+| 3 | Ingest availability | **≥ 99.9 %** over 28 days: room for today's un-drained rollouts and Redpanda restarts; 99.99 % would require T08 first | met: 99.9998 % on the replay |
+| 4 | Ingest latency | **p99 < 50 ms** over 28 days: 10× today's ~5 ms, so it fires on real trouble (stalls, starvation), not noise | met: p99 ~5 ms |
 
 An **SLI** is a measured number users care about. An **SLO** is a target for it over a window.
 The gap to 100% is the **error budget**: what deploys and experiments may spend. T13 turns these
@@ -27,7 +35,7 @@ into multi-window burn-rate alerts.
    p99 ≈ 2.1 s; 5,000 events/s → p50 390 ms, p99 ≈ 1.8 s (p99 interpolated inside the 1–2.5 s
    bucket: "between 1 and 2.5 s, near 2"). **So 2 s would already be breached at 2k/s.** Open
    question before choosing: where does a 350 ms median come from, when ingest takes < 1 ms?
-   (Median is *higher* at the lower rate.) Fix it, or set the target above what we get?
+   (Median 347 ms at 2k/s vs 390 ms at 5k/s: about the same.)
 3. **Availability 99.9 %.** = 43 minutes of failed requests per 28 days. Measured: a rolling update of
    ingest under ~10k events/s lost 23 requests (T08's "before"); a Redpanda restart gives 503s for
    its restart time. 99.9 % leaves room for a few such events per month; 99.99 % (4 min) would

@@ -23,10 +23,12 @@ Usage:  uv run trigger.py [--fresh] [--brokers localhost:19092] [--topic raw-eve
 
 import argparse
 import json
+import multiprocessing
 import os
 import signal
 import threading
 import time
+from concurrent.futures import ProcessPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -232,6 +234,11 @@ def main():
     ap.add_argument("--checkpoint-every", type=float, default=5.0, help="seconds")
     ap.add_argument("--png", type=Path, default=ROOT / "docs" / "img" / "dimuon_live.png")
     ap.add_argument("--png-every", type=float, default=10.0, help="seconds")
+    # Freshness (T00.5): consume() returns when it has 5,000 messages OR this timeout passed. At a
+    # few thousand events/s a batch never fills, so every event waited for the timeout: 0.5 s gave
+    # a median event age of 326 ms; 0.05 s gives 33 ms (measured, 2k events/s).
+    ap.add_argument("--poll-timeout", type=float, default=0.05,
+                    help="max seconds consume() waits to fill a batch of 5,000")
     ap.add_argument("--addr", default="127.0.0.1:8092", help="host:port for GET /stats, /histogram, /plot.png")
     ap.add_argument("--fresh", action="store_true", help="delete the checkpoint and start from offset 0")
     # Step 13: the lake. Off unless an endpoint is given (env S3_ENDPOINT works too, for k8s/compose).
@@ -482,15 +489,30 @@ def main():
             except Exception as e:  # noqa: BLE001 (e.g. mid-rebalance) — harmless, we resume from the file
                 log(f"commit skipped: {e}")
 
+    # The plot is drawn in a separate PROCESS. Drawing it in this loop froze consumption for ~2 s
+    # every 10 s: that was the whole p99 tail of event age (2.44 s → 96 ms with drawing off,
+    # measured). A thread wouldn't help: matplotlib holds Python's GIL while it renders.
+    # "spawn": a fresh interpreter, not a fork of this one (forking a process that has Kafka client
+    # threads running can copy a lock in the "held" state into the child and deadlock it).
+    plotter = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+    plot_job = None
+
     def png():
-        """Redraw docs/img/dimuon_live.png from a copy of the histogram (copied under the lock,
-        drawn outside it, so drawing never blocks the consumer for long)."""
+        """Hand a copy of the histogram (24 KB) to the plotter process and return at once. If the
+        previous drawing isn't finished, skip this round: a late plot is fine, a stalled loop isn't."""
+        nonlocal plot_job
+        if plot_job is not None:
+            if not plot_job.done():
+                return
+            if plot_job.exception():
+                log(f"plot failed: {plot_job.exception()!r}")
         with lock:
             counts = state.counts.copy()
             c = dict(state.c)
         if not counts.any():   # nothing to draw yet (a log axis can't show all-zero bins)
             return
-        save_plot(counts, f"LIVE from Kafka · {c['events']:,} events · {c['selected']:,} opposite-charge pairs", args.png)
+        plot_job = plotter.submit(save_plot, counts, f"LIVE from Kafka · {c['events']:,} events · "
+                                  f"{c['selected']:,} opposite-charge pairs", args.png)
         info["pngs"] += 1
 
     next_ckpt = time.monotonic() + args.checkpoint_every
@@ -508,7 +530,7 @@ def main():
             log(f"lake: {'PAUSED reading Kafka' if full else 'resumed'}: {state.pending_rows:,} rows pending")
         elif full:
             consumer.pause(consumer.assignment())   # a rebalance may have handed us unpaused partitions
-        msgs = consumer.consume(num_messages=5000, timeout=0.5)
+        msgs = consumer.consume(num_messages=5000, timeout=args.poll_timeout)
         if msgs:
             with lock:
                 before = dict(state.c)
@@ -537,7 +559,13 @@ def main():
 
     log("stopping: final checkpoint")
     checkpoint(final=True)
+    if plot_job is not None:
+        try:
+            plot_job.result(timeout=30)   # let a drawing in progress finish before the final one
+        except Exception as e:            # noqa: BLE001: a failed plot must not stop a clean shutdown
+            log(f"plot failed: {e!r}")
     png()
+    plotter.shutdown(wait=True)       # the final plot is written before we exit
     consumer.close()   # leave the group now, so a replacement gets the partitions without waiting ~45 s
     c = state.c
     log(f"final: messages={c['messages']:,} events={c['events']:,} pairs={c['selected']:,} "
