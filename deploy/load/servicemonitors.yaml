@@ -1,0 +1,21 @@
+# Prometheus scrapes tier0-load too (a ServiceMonitor only selects Services in its own namespace).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: ingest}
+spec:
+  selector: {matchLabels: {app: ingest}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: trigger}
+spec:
+  selector: {matchLabels: {app: trigger}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: ledger}
+spec:
+  selector: {matchLabels: {app: ledger}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]

@@ -1,0 +1,49 @@
+# T01 (beam fill): a second copy of ingest + trigger + ledger in namespace tier0-load, with its
+# own topic, so load experiments use fresh event_ids and never touch the proven full-replay state
+# in tier0. Same images as tier0 (from ../tier0's image tags). Shares the Redpanda broker.
+# The trigger runs WITHOUT the lake here: T01 is about overload, lag and scaling, not storage.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tier0-load
+resources:
+  - ../tier0
+  - servicemonitors.yaml
+patches:
+  # not needed for T01: the query API and its cache
+  - patch: '{"$patch": "delete", "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api"}}'
+  - patch: '{"$patch": "delete", "apiVersion": "v1", "kind": "Service", "metadata": {"name": "api"}}'
+  - patch: '{"$patch": "delete", "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "redis"}}'
+  - patch: '{"$patch": "delete", "apiVersion": "v1", "kind": "Service", "metadata": {"name": "redis"}}'
+  # "redpanda:9092" only resolves inside tier0: use the full DNS name. Topic raw-events-load.
+  - target: {kind: Deployment, name: ingest}
+    patch: |
+      - op: replace
+        path: /spec/template/spec/initContainers/0/args/0
+        value: until rpk topic create raw-events-load -p 3 -X brokers=redpanda.tier0.svc.cluster.local:9092 || rpk topic describe raw-events-load -X brokers=redpanda.tier0.svc.cluster.local:9092 >/dev/null; do echo "waiting for redpanda"; sleep 2; done
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["-addr", ":8090", "-brokers", "redpanda.tier0.svc.cluster.local:9092", "-topic", "raw-events-load"]
+  - target: {kind: StatefulSet, name: trigger}
+    patch: |
+      - op: replace
+        path: /spec/template/spec/initContainers/0/args/0
+        value: until rpk topic create raw-events-load -p 3 -X brokers=redpanda.tier0.svc.cluster.local:9092 || rpk topic describe raw-events-load -X brokers=redpanda.tier0.svc.cluster.local:9092 >/dev/null; do echo "waiting for redpanda"; sleep 2; done
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["--brokers", "redpanda.tier0.svc.cluster.local:9092", "--topic", "raw-events-load", "--group", "trigger-load",
+                "--addr", "0.0.0.0:8092", "--checkpoint", "/state/checkpoint.npz", "--png", "/tmp/img/dimuon_live.png"]
+      - op: remove
+        path: /spec/template/spec/containers/0/env
+  - target: {kind: StatefulSet, name: ledger}
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["--brokers", "redpanda.tier0.svc.cluster.local:9092", "--topic", "raw-events-load", "--group", "ledger-load",
+                "--trigger", "http://trigger:8092", "--addr", "0.0.0.0:8093", "--checkpoint", "/state/ledger.npz"]
+  # NodePorts are cluster-wide: 30090/30092/30093 belong to tier0
+  - target: {kind: Service, name: ingest}
+    patch: '[{"op": "replace", "path": "/spec/ports/0/nodePort", "value": 31090}]'
+  - target: {kind: Service, name: trigger}
+    patch: '[{"op": "replace", "path": "/spec/ports/0/nodePort", "value": 31092}]'
+  - target: {kind: Service, name: ledger}
+    patch: '[{"op": "replace", "path": "/spec/ports/0/nodePort", "value": 31093}]'
