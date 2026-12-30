@@ -82,6 +82,20 @@ burst was never the trigger: the system fell over at 1/8 of its capacity because
 paused. That's a cascading failure: a slow dependency became a dead service.
 
 ## Fix
+**Round 1** (ingest `-max-inflight 1024` + `IdleTimeout` + `GOMEMLIMIT=200MiB`; d2 `-retries 30`
+with full-jitter backoff honouring `Retry-After`). Same experiment, fresh ids (40M, 50M):
+- **0 lost** (ledger, settled, 9,240,000 events), 0 failed at the senders, **0 ingest restarts**,
+  ingest memory 150–202 Mi (was OOM-killed at 256 Mi six times)
+- ~2.23M requests shed (503 + Retry-After) and retried; 3,147 extra copies in Kafka from retries of
+  requests that had been stored (reply lost), removed by the trigger's dedupe
+- the backlog moved to the **sender**: 1,000 s to send what was scheduled for 480 s, sim up to 478 s
+  behind schedule. Shedding moves overload to where it can wait; it doesn't add capacity
+- **latency SLO missed**: accepted-request p99 422 ms in the median minute, max 5,000 ms (the produce
+  timeout), 32 of 34 minutes above 50 ms. Little's law: 1,024 admitted at ~13k/s ≈ 80 ms of queueing
+  each, more when Redpanda slows. 1,024 protects memory but is too many to protect latency.
+
+**Round 2**: `-max-inflight 256`, from the capacity table (256 connections: 14.4k/s at p99 38.5 ms,
+inside the SLO). More 503s and retries, but admitted requests stay fast.
 
 ## Evidence
 | Metric | Before | After |

@@ -33,7 +33,10 @@ spec:
           image: tier0-ingest
           # "redpanda:9092" is only the *seed*: the headless Service resolves to the pod IP, the
           # client asks it for metadata, and from then on uses the advertised redpanda-0.redpanda... name.
-          args: ["-addr", ":8090", "-brokers", "redpanda:9092", "-topic", "raw-events"]
+          # -max-inflight 256 (T01): the knee of the measured capacity curve: 256 concurrent requests
+          # gave 14.4k/s at p99 38.5 ms (inside the 50 ms SLO); 1,024 protected memory but let
+          # admitted requests queue for ~0.4 s. Little's law: in-flight ≈ throughput × latency.
+          args: ["-addr", ":8090", "-brokers", "redpanda:9092", "-topic", "raw-events", "-max-inflight", "256"]
           env:
             # T01: Go's GC aims to keep the heap under this soft limit (it collects harder as the heap
             # nears it), so memory pressure slows ingest down instead of the kernel OOM-killing it at
