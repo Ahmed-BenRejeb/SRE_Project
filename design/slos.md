@@ -22,16 +22,31 @@ into multi-window burn-rate alerts.
    by event_id; they are tracked, not budgeted.
 2. **Freshness p99 < 2 s.** Measured: p50 0.43 s *during a full-speed replay* (a backlog, the worst
    case). A shift crew watching a live plot notices delays of seconds, not milliseconds; the trigger
-   checkpoints every 5 s, so "a few seconds" is the natural scale. *To do: measure p99 at a steady
-   2k–5k events/s before fixing this number.*
+   checkpoints every 5 s, so "a few seconds" is the natural scale.
+   **Measured (30 Dec 2026, local rig, steady load, 60 s each):** 2,000 events/s → p50 347 ms,
+   p99 ≈ 2.1 s; 5,000 events/s → p50 390 ms, p99 ≈ 1.8 s (p99 interpolated inside the 1–2.5 s
+   bucket: "between 1 and 2.5 s, near 2"). **So 2 s would already be breached at 2k/s.** Open
+   question before choosing: where does a 350 ms median come from, when ingest takes < 1 ms?
+   (Median is *higher* at the lower rate.) Fix it, or set the target above what we get?
 3. **Availability 99.9 %.** = 43 minutes of failed requests per 28 days. Measured: a rolling update of
    ingest under ~10k events/s lost 23 requests (T08's "before"); a Redpanda restart gives 503s for
    its restart time. 99.9 % leaves room for a few such events per month; 99.99 % (4 min) would
    forbid any un-drained deploy, which is T08's goal, not today's reality.
 4. **Latency p99 < 50 ms.** Measured: with acks=all, about 0.5 ms per request at 1 connection and
    ~1 ms average at 16 connections (laptop, oha). 50 ms is far above normal, so breaching it means
-   something is really wrong (Redpanda stalled, CPU starved), not ordinary noise. *To do: measure
-   p99 in the cluster under load (Grafana "Ingest latency").*
+   something is really wrong (Redpanda stalled, CPU starved), not ordinary noise.
+   **Measured (30 Dec 2026, local rig, d2 × 16):** p99 4.9–5.0 ms at 2k and 5k events/s, p50
+   0.6–0.8 ms. During the full replay, two Redpanda write stalls (~1 s, ~6 s) are what a p99 SLO
+   would actually catch (incident 002).
+
+3b. **Availability, measured on the full replay:** 80 failed of 38,108,001 sent in the last
+   session = 99.9998 % (all 80 inside two Redpanda stalls, 21:09 and 21:12 UTC).
+
+## The ledger's own cost (T00.5 constraint: < 10 % added ingest latency)
+Measured (30 Dec 2026, local rig, 120,000 events per run at ~3,850/s, alternating):
+ledger OFF p99 4.55 / 4.24 ms, ledger ON p99 4.29 / 3.23 ms; p50 0.64–0.73 ms in all runs. No
+measurable cost (differences smaller than OFF-vs-OFF noise): the ledger is a separate consumer
+group reading message keys, never in ingest's request path.
 
 ## Error budget policy (proposal)
 - Budget left: deploy and experiment freely.
