@@ -162,3 +162,12 @@ test-pg:
     trap 'docker stop tier0-test-pg >/dev/null' EXIT
     until docker exec tier0-test-pg pg_isready -U tier0 >/dev/null 2>&1; do sleep 1; done
     cd trigger && TEST_PG_DSN=postgresql://tier0:test@localhost:25433/tier0 uv run pytest -q
+
+# T00.5: the ledger's full report, all four books (sent · in Kafka · counted · written to storage)
+ledger-k8s start="0" count="61540413" node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run ledger.py report \
+        --url http://{{node}}:30093 --start {{start}} --count {{count}} --lake --trigger http://{{node}}:30092 \
+        --s3-endpoint http://{{node}}:30910 --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0"

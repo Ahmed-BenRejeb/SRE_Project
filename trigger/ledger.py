@@ -354,8 +354,41 @@ def print_report(args):
     ]
     for name, v, note in rows:
         print(f"  {name:32s} {v:>14,}   {note}")
+    if args.lake:
+        for name, v, note in lake_book(args, w["start"], w["count"]):
+            print(f"  {name:32s} {v:>14,}   {note}")
     print(f"  ledger lag {r['ledger_lag']:,} · trigger lag {r['trigger_lag']} · "
           + ("SETTLED: these numbers are final" if r["settled"] else "NOT settled: messages still in flight, numbers can still change"))
+
+
+def lake_book(args, start: int, count: int) -> list:
+    """The fourth book (steps 13-14): what was WRITTEN TO STORAGE. Reads the committed files from
+    the catalog (never the bucket listing: orphans don't count) and only their event_id column.
+    Run here in the report command, not in the ledger server: pyarrow + psycopg stay out of the
+    ledger pod, whose memory we measured and fixed (incident 001).
+    Every row in the lake is a selected pair, so a lake id must also be in the trigger's seen list."""
+    import catalog as cataloglib   # imported here, only for --lake
+    import lake as lakelib
+    files = cataloglib.Catalog(args.catalog_dsn, args.catalog_table).files()
+    lk = lakelib.Lake(args.s3_endpoint, "tier0", args.s3_prefix)
+    ids = []
+    for f in files:
+        e = lk.read(f"tier0/{f['key']}", columns=["event_id"]).column("event_id").to_numpy()
+        ids.append(e[(e >= start) & (e < start + count)])
+    ids = np.concatenate(ids) if ids else np.empty(0, np.int64)
+    uniq = np.unique(ids)
+    with urlopen(f"{args.trigger}/seen?start={start}&count={count}", timeout=60) as r:
+        seen = np.unpackbits(np.frombuffer(r.read(), dtype=np.uint8), count=count).astype(bool)
+    not_counted = int(np.count_nonzero(~seen[uniq - start]))
+    out = [("written to storage (lake rows)", len(ids), f"{len(files)} committed files, ids in this window"),
+           ("ids written twice", len(ids) - len(uniq), "an orphan that was not overwritten would show here"),
+           ("in storage, never counted", not_counted, "a lake row the trigger never counted: impossible unless broken")]
+    st = fetch_json(f"{args.trigger}/lake")
+    if st and start == 0 and count >= N_EVENTS:      # whole run: rows + pending must equal selected
+        sel = st["rows"] + st["pending"] + st["missing"]
+        out.append(("selected = in storage + pending", st["rows"] + st["pending"],
+                    "OK" if st.get("check") else f"MISMATCH vs selected {sel:,}"))
+    return out
 
 
 def main():
@@ -373,6 +406,13 @@ def main():
     r.add_argument("--url", default="http://localhost:8093")
     r.add_argument("--start", type=int, default=0)
     r.add_argument("--count", type=int, default=N_EVENTS)
+    # Step 13-14: add the storage book (needs the catalog and MinIO; see `just ledger-k8s`)
+    r.add_argument("--lake", action="store_true", help="also report what was written to storage")
+    r.add_argument("--trigger", default="http://localhost:8092")
+    r.add_argument("--catalog-dsn", default=os.environ.get("CATALOG_DSN", ""))
+    r.add_argument("--catalog-table", default=os.environ.get("CATALOG_TABLE", "lake_files"))
+    r.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT", "http://localhost:9000"))
+    r.add_argument("--s3-prefix", default=os.environ.get("S3_PREFIX", "dimuons"))
     args = ap.parse_args()
     serve(args) if args.cmd == "serve" else print_report(args)
 
