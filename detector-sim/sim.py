@@ -8,6 +8,7 @@ Usage:
   uv run sim.py --rate 0 --limit 100000     # as fast as possible, first 100k events
   uv run sim.py --start 5000 --limit 10     # replay event_ids 5000..5009
   uv run sim.py --rate 1000 --url http://localhost:8090/events   # POST to ingest instead
+  uv run sim.py --fill 2000,24000,90,600 | d2 ...   # T01: 2k/s baseline, 24k/s for the last 90 s of every 10 min
 """
 
 import argparse
@@ -119,12 +120,29 @@ def main():
     ap.add_argument("--limit", type=int, default=None, help="number of events to send")
     ap.add_argument("--step", default="10 MB", help="chunk size read from the file")
     ap.add_argument("--url", default=None, help="POST each event here instead of printing it")
+    # T01 (beam fill): an LHC fill is not a steady stream. Each PERIOD_S seconds: the baseline rate,
+    # then BURST_S seconds at the burst rate. Overrides --rate.
+    ap.add_argument("--fill", default=None, metavar="BASE,BURST,BURST_S,PERIOD_S",
+                    help="e.g. 2000,24000,90,600: 2k/s, then 24k/s for the last 90 s of every 600 s")
     args = ap.parse_args()
+    fill = None
+    if args.fill:
+        base, burst, burst_s, period_s = (float(x) for x in args.fill.split(","))
+        fill = (base, burst, burst_s, period_s)
+        args.rate = base        # nonzero: paced (and for the stdout buffering choice)
+
+    def rate_at(t_s: float) -> float:
+        """Events/s at t_s seconds after the first send."""
+        if not fill:
+            return args.rate
+        base, burst, burst_s, period_s = fill
+        return burst if (t_s % period_s) >= period_s - burst_s else base
 
     tree = uproot.open(DATA)["Events"]
     stop = tree.num_entries if args.limit is None else min(tree.num_entries, args.start + args.limit)
     sink = HttpSink(args.url) if args.url else StdoutSink(paced=args.rate > 0)
     interval_ns = int(1e9 / args.rate) if args.rate > 0 else 0
+    due = 0                            # when the next event is due (fill mode: rate changes over time)
 
     sent = 0
     t0 = None                          # set at the first send, not at startup
@@ -139,11 +157,15 @@ def main():
                 if t0 is None:
                     t0 = time.monotonic_ns()   # schedule runs on the monotonic clock
                     next_report = t0 + 1_000_000_000
+                    due = t0
                 if interval_ns:
                     # Deadline pacing: event n is due at t0 + n*interval. Sleep until then.
                     # Errors don't accumulate, and if we fall behind we catch up instead of
                     # silently lowering the rate.
-                    due = t0 + sent * interval_ns
+                    if fill:            # rate depends on time: the deadline accumulates
+                        due += int(1e9 / rate_at((due - t0) / 1e9))
+                    else:
+                        due = t0 + sent * interval_ns
                     now = time.monotonic_ns()
                     if now < due:
                         time.sleep((due - now) / 1e9)
@@ -155,7 +177,8 @@ def main():
                 now = time.monotonic_ns()
                 if now >= next_report:
                     elapsed = (now - t0) / 1e9
-                    print(f"sent={sent:,} rate={sent / elapsed:,.0f}/s max_lag={max_lag_ms:.1f}ms"
+                    phase = (" BURST" if rate_at(elapsed) > fill[0] else " base") if fill else ""
+                    print(f"sent={sent:,} rate={sent / elapsed:,.0f}/s max_lag={max_lag_ms:.1f}ms{phase}"
                           f"{sink.stats()}", file=sys.stderr, flush=True)
                     next_report = now + 1_000_000_000
                     max_lag_ms = 0.0
