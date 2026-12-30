@@ -79,7 +79,7 @@ lab-k8s:
 
 # After an interrupted full replay: resend only the event_ids the trigger hasn't counted.
 # (Run it once the replay has finished. Duplicates are harmless: the trigger skips them.)
-replay-gaps url="http://172.28.0.5:30090/events":
+replay-gaps node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
     #!/usr/bin/env bash
     set -euo pipefail
     kubectl --context k3d-dev -n tier0 cp -c trigger trigger-0:/state/checkpoint.npz /tmp/tier0-ck.npz
@@ -87,7 +87,7 @@ replay-gaps url="http://172.28.0.5:30090/events":
     cd trigger && uv run gaps.py /tmp/tier0-ck.npz | while read -r start count; do
         echo "resending event_id $start .. $((start + count - 1))"
         (cd ../detector-sim && .venv/bin/python sim.py --rate 0 --start "$start" --limit "$count" 2>/dev/null) \
-            | ../drills/d2/bin/d2 -workers 16 -url {{url}} 2>&1 | tail -1
+            | ../drills/d2/bin/d2 -workers 16 -url http://{{node}}:30090/events 2>&1 | tail -1
     done
 
 # Compare the cluster trigger's histogram with the offline one (step 8's proof, on the full replay)
@@ -100,7 +100,7 @@ lake-check:
     cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run lake_check.py \
         --catalog-dsn postgresql://tier0:tier0-lab-only@localhost:5432/tier0 --api http://localhost:8094
 
-lake-check-k8s node="172.28.0.5":
+lake-check-k8s node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
     #!/usr/bin/env bash
     set -euo pipefail
     pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
@@ -109,7 +109,7 @@ lake-check-k8s node="172.28.0.5":
         --catalog-dsn "postgresql://tier0:$pw@{{node}}:30543/tier0" --api http://{{node}}:30094
 
 # Step 15: ask the query API (try: just api-query "min_pt=20&max_eta=2.4"); run it twice: cold, then warm
-api-query q="" node="172.28.0.5":
+api-query q="" node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
     curl -s "http://{{node}}:30094/histogram?{{q}}" | python3 -c "import json,sys; d=json.load(sys.stdin); d.pop('counts',None); print(json.dumps(d, indent=1))"
 
 # Step 14: psql into the catalog's primary (try: select seq, rows, writes from lake_files order by seq desc limit 5;)
@@ -132,16 +132,16 @@ dev-down:
     kubectl --context k3d-dev delete namespace tier0-dev --ignore-not-found
 
 # Empty the dev lake (prefix dev-dimuons, table lake_files_dev) and the dev topic. Run after dev-down.
-dev-reset:
+dev-reset node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
     #!/usr/bin/env bash
     set -euo pipefail
-    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run python -c "import lake; L = lake.Lake('http://172.28.0.5:30910', 'tier0', 'dev-dimuons'); L.s3.delete_dir_contents('tier0/dev-dimuons', missing_dir_ok=True); print('dev objects deleted')"
+    cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run python -c "import lake; L = lake.Lake('http://{{node}}:30910', 'tier0', 'dev-dimuons'); L.s3.delete_dir_contents('tier0/dev-dimuons', missing_dir_ok=True); print('dev objects deleted')"
     pod=$(kubectl --context k3d-dev -n tier0 get pod -l cnpg.io/cluster=catalog,cnpg.io/instanceRole=primary -o name)
     kubectl --context k3d-dev -n tier0 exec $pod -c postgres -- psql -U postgres tier0 -c 'DROP TABLE IF EXISTS lake_files_dev'
     kubectl --context k3d-dev -n tier0 exec redpanda-0 -- rpk topic delete raw-events-dev || true
 
 # The 8 checks on the dev lake (Tilt forwards the dev trigger to :18092 and the dev API to :18094)
-lake-check-dev node="172.28.0.5":
+lake-check-dev node=`kubectl --context k3d-dev get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'`:
     #!/usr/bin/env bash
     set -euo pipefail
     pw=$(kubectl --context k3d-dev -n tier0 get secret catalog-app -o jsonpath='{.data.password}' | base64 -d)
