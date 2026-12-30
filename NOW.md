@@ -43,10 +43,10 @@ makes this feel impossible. Do them one at a time.
 _Ahmed: add your one-line "what surprised me" next to each ticked step when you review it._
 
 ## Part D: the rest of T00 (only after step 12)
-- [ ] 13. MinIO + Parquet batches from trigger
-- [ ] 14. CNPG Postgres catalog (one row per file)
-- [ ] 15. api serves the histogram
-- [ ] 16. Tilt for fast edit loops
+- [x] 13. MinIO + Parquet batches from trigger  ✓ PUT before checkpoint, seq-named files: crash drill 0 duplicates; MinIO down → pause, lag in Kafka. Full lake: 159 files, 24,067,843 rows, 1.18 GB. Found: float32 mass moved values across bin edges (187 bins) → float64.
+- [x] 14. CNPG Postgres catalog (one row per file)  ✓ catalog = commit point (PUT → UPSERT → checkpoint), 2 instances, async replication left for T6. 159 rows = 159 objects (rows, bytes), survived a laptop reboot.
+- [x] 15. api serves the histogram  ✓ from the lake, with cuts, per-file Redis cache: 159 files cold ~1.5 s, warm 19 ms; Redis down → same counts. API == files, every bin.
+- [x] 16. Tilt for fast edit loops  ✓ dev copy in tier0-dev (own topic/prefix/table): api.py edit live in 2.6 s, trigger.py ~10 s; dev lake 8/8 checks.
 - [ ] D3 (tests), whenever you're tired and want an easy session
 
 Then T00 is done and you move on to T00.5.

@@ -56,7 +56,7 @@ switches to inject known faults. Slides: lab → **T00.5 · ledger**; panel: **L
 ## Try it
 ```bash
 # Kubernetes (any node IP):
-cd trigger && uv run ledger.py report --url http://172.28.0.5:30093 --start 0 --count 61540413
+cd trigger && uv run ledger.py report --url http://<node-ip>:30093 --start 0 --count 61540413
 # lab: "Ledger (T00.5)" panel → first event_id + how many → Run report
 ```
 

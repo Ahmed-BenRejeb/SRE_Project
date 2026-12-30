@@ -55,10 +55,10 @@ restart, and as counters that jump would look like a reset and make a huge fake 
 ## Try it
 ```bash
 kubectl --context k3d-dev -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d; echo
-# Grafana  http://172.28.0.5:30300  (admin / that password) → dashboard "Tier-0 pipeline"
-# Prometheus http://172.28.0.5:30900 → Status → Targets (ingest, trigger, ledger, redpanda should be UP)
-curl -s http://172.28.0.5:30090/metrics | grep '^ingest_'
-curl -s http://172.28.0.5:30900/api/v1/query --data-urlencode 'query=sum(rate(ingest_requests_total{code="202"}[1m]))'
+# Grafana  http://<node-ip>:30300  (admin / that password) → dashboard "Tier-0 pipeline"
+# Prometheus http://<node-ip>:30900 → Status → Targets (ingest, trigger, ledger, redpanda should be UP)
+curl -s http://<node-ip>:30090/metrics | grep '^ingest_'
+curl -s http://<node-ip>:30900/api/v1/query --data-urlencode 'query=sum(rate(ingest_requests_total{code="202"}[1m]))'
 ```
 
 ## Break it (with d2 × 16 running into the cluster)

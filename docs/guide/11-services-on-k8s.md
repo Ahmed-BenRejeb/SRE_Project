@@ -70,11 +70,13 @@ no `depends_on`), then the main container → **readiness probe** passes → add
 | trigger `replicas: 1` | two triggers would split the partitions and keep two half-histograms |
 
 ## Try it
+**Finding `<node-ip>`:** any node's address works for a NodePort: `kubectl get nodes -o wide`. They can change after a reboot (Docker hands the k3d nodes new addresses); the lab and the `just` recipes look it up each time.
+
 ```bash
 just lab-k8s
 kubectl -n tier0 get pods -o wide                      # which node runs what
-curl -s http://172.28.0.5:30090/stats                  # ingest through its NodePort (any node IP)
-(cd detector-sim && uv run sim.py --rate 0 --limit 100000 2>/dev/null) | drills/d2/bin/d2 -workers 16 -url http://172.28.0.5:30090/events
+curl -s http://<node-ip>:30090/stats                  # ingest through its NodePort (any node IP)
+(cd detector-sim && uv run sim.py --rate 0 --limit 100000 2>/dev/null) | drills/d2/bin/d2 -workers 16 -url http://<node-ip>:30090/events
 just compare-k8s                                       # copies the trigger's checkpoint out, compares
 ```
 

@@ -103,11 +103,11 @@ sequenceDiagram
 ```bash
 # Kubernetes (after `just push trigger` + ArgoCD synced the minio app):
 just lake-check-k8s                       # files, rows, the 4 checks, MATCH
-curl -s http://172.28.0.5:30092/lake      # files, rows, pending, next_part, errors, paused
+curl -s http://<node-ip>:30092/lake      # files, rows, pending, next_part, errors, paused
 kubectl -n tier0 logs trigger-0 | grep lake:      # "wrote part-00000042 (100,000 rows, 3.4 MB) in 80 ms"
 # Look inside one file (pyarrow, from your laptop):
 cd trigger && AWS_ACCESS_KEY_ID=tier0 AWS_SECRET_ACCESS_KEY=tier0-lab-only uv run python -c "
-import lake; L = lake.Lake('http://172.28.0.5:30910', 'tier0', 'dimuons'); f = L.list()[0]
+import lake; L = lake.Lake('http://<node-ip>:30910', 'tier0', 'dimuons'); f = L.list()[0]
 t = L.read(f.path); print(f.path, t.num_rows, 'rows'); print(t.slice(0, 5).to_pandas())"
 # Local lab: Start MinIO (its card), then the trigger, send events, then:  just lake-check
 ```
@@ -159,6 +159,12 @@ after the restart, one slow PUT, `resumed`, MATCH.
   (56 → 97 MB at import). Worth it for one dependency that does Parquet and S3.
 - Found on the way: 77 of 14,862 pairs had a mass outside 0.25–300 GeV: in the files, in no
   histogram bin. The first lake_check compared totals and failed; it now compares bins.
+
+
+**On Kubernetes, the full lake (30 Dec 2026):** a fresh reprocess of all 61.9M messages wrote
+**159 files, 24,067,843 rows, 1.18 GB** (zstd, mass as float64), ~150k rows and 5–8 MB per file,
+each PUT 150–550 ms, at ~40k messages/s. `just lake-check-k8s`: all checks pass, also after the
+laptop was rebooted (every pod restarted once, nothing re-written).
 
 ## Check
 1. The trigger crashed after the PUT of part-7 but before the checkpoint. Walk through the restart.

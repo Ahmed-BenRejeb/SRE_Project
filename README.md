@@ -14,6 +14,7 @@ built to break things on purpose and measure them: every claim below is a number
 | Offline analysis (uproot, step 1) | 61,540,413 events → **24,067,843** opposite-charge muon pairs |
 | Live histogram (Kafka → trigger) vs offline, same event_ids | **0 of 2,999 bins differ** (300k–500k events, laptop and Kubernetes, also after `kill -9`) |
 | Full 61.5M replay through the cluster (k3d, resumed over 3 sessions) | **61,540,413 of 61,540,413 events counted, 24,067,843 pairs, 0 of 2,999 bins differ** from offline. Ledger, settled: **0 lost end to end**, 319,547 duplicate copies in Kafka (replay overlap), all removed by the trigger. On the way: 129 + 26 events lost before Kafka (an ingest rollout; two Redpanda write stalls of ~1 s and ~6 s), found by the ledger by event_id and resent with `just replay-gaps` |
+| Lake (steps 13–15): every selected pair as a Parquet row in MinIO, one catalog row per file in Postgres, served by a query API | **159 files, 24,067,843 rows = the offline count**; 8 checks (no gap, no event_id twice, files = checkpoint, files + pending = live histogram in every bin, catalog = objects, API = files): **all pass**, also after a laptop reboot. Crash between PUT and checkpoint: 0 duplicates. The bin-by-bin check caught a float32 rounding bug (187 bins) |
 | Ledger self-test: ingest drops exactly 1 %, duplicates exactly 0.5 % of 100,000 events | ledger reports **exactly 1,000 lost before Kafka, 500 duplicated, 0 lost after Kafka**; the trigger removed exactly those 500 copies |
 
 ## Architecture

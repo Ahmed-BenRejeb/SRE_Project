@@ -105,6 +105,11 @@ tests (11k rows) hadn't caught it: no value happened to sit that close to an edg
 - Redis stopped: 893 ms, same counts. Back, empty: 470 ms, then 8.9 ms.
 - Check 8 on 71 files: API == files, 0 bins differ.
 
+
+**Full lake, API in the cluster (30 Dec 2026):** 159 files: cold 1,467 ms (every file read), warm
+**19 ms** (159 Redis hits). `min_pt=20&max_eta=2.4` cold over 159 files: 1,558 ms, 5,637,967 pairs
+pass. Check 8 (API == files, every bin): pass. The full chain holds: offline == live == lake == API.
+
 ## Check
 1. Why does `writes` have to be in the cache key? Describe the exact sequence that would serve a
    wrong histogram without it.

@@ -141,6 +141,12 @@ Postgres is back, the same file is overwritten and committed; MATCH.
   same file rewritten + committed → 5 rows, 14,983 rows of data, MATCH.
 - A catalog commit (new connection + UPSERT) took 88.6 ms locally (mostly the connection setup).
 
+
+**On Kubernetes (30 Dec 2026):** 159 catalog rows for 159 objects, each row's rows/bytes equal to
+the object's; catalog rows = checkpoint rows = 24,067,843. Primary on agent-2, replica on agent-0
+(anti-affinity). Both survived a laptop reboot. First sync of the `catalog` app failed (the CRD
+didn't exist yet) and the configured retry fixed it seconds later.
+
 ## Check
 1. A reader lists the bucket instead of asking the catalog, right after a crash between ① and ②.
    What does it see that it shouldn't, and what does it get wrong (be specific)?
