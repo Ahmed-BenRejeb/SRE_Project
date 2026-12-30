@@ -5,7 +5,7 @@
 #
 #   drills/t01/fill.sh FILLS PERIOD_S BURST_S BURST_PER_SIM BASE_PER_SIM WORKERS OUTDIR
 #   e.g. drills/t01/fill.sh 2 240 90 24000 1000 2048 /tmp/t01-before
-#   D2_ARGS="-retries 20" drills/t01/fill.sh ...      (extra d2 flags, e.g. retries for the "after" run)
+#   D2_ARGS="-retries 20" START_A=40000000 START_B=50000000 drills/t01/fill.sh ...   (extra d2 flags; fresh id ranges per run)
 set -euo pipefail
 FILLS=$1 PERIOD=$2 BURST_S=$3 BURST=$4 BASE=$5 WORKERS=$6 OUT=$7
 mkdir -p "$OUT"
@@ -35,8 +35,8 @@ run_sim() {  # $1 = first event_id, $2 = name
   (cd "$ROOT/detector-sim" && VIRTUAL_ENV= .venv/bin/python sim.py --fill $BASE,$BURST,$BURST_S,$PERIOD --start $1 --limit $LIMIT 2> "$OUT/sim-$2.log") \
     | "$ROOT/drills/d2/bin/d2" -workers $WORKERS -queue 200000 ${D2_ARGS:-} -url http://$N:31090/events 2> "$OUT/d2-$2.log"
 }
-run_sim 0 a & A=$!
-run_sim 30000000 b & B=$!
+run_sim ${START_A:-0} a & A=$!
+run_sim ${START_B:-30000000} b & B=$!
 wait $A $B
 echo "senders done at $(date +%T); waiting for the trigger to drain" | tee -a "$OUT/setup.txt"
 for i in $(seq 1 120); do   # up to 10 min

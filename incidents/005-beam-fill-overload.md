@@ -40,21 +40,46 @@ ranges (one tops out at ~47k/s), each into d2 (2,048 workers, 200,000-event buff
 timeout, no retries). Script: `drills/t01/fill.sh` (same script for before and after).
 
 ## Symptom
-(to fill in from the "before" run)
+"Before" run (2 fills, 240 s period, 90 s bursts at 48k/s, baseline 2k/s, d2 with 5 s timeout and
+no retries): the senders reported **8,773,395 of 9,240,000 requests failed**. Ingest went into
+**OOMKilled → CrashLoopBackOff** (6 restarts, exit 137). Readiness probes failed first
+("context deadline exceeded"), then "connection refused". Once ingest was down, the senders
+burned through the rest of their events as instant failures (~8,500/s).
 
 ## Impact
-(to fill in: ledger lost, failed requests, restarts, max lag, drain time)
+Ledger, settled, on the clean id range (sim B, 30,000,000–34,619,999: never sent before):
+- sent 4,620,000 · in Kafka 233,415 · **LOST before Kafka 4,386,585 (95.0 %)** · lost after Kafka 0
+- d2 counted 228,642 accepted: **4,773 "failed" requests were stored anyway** (reply lost)
+- ingest: 6 OOM kills; the trigger and ledger were fine (0 lost after Kafka)
+(Sim A's range 0–4.62M overlapped 800k ids from the throughput tests, so it's not used for numbers.)
 
 ## Timeline
-| Time | What I saw / did |
+| Time (local) | What I saw / did |
 |---|---|
+| 31 Dec ~23:50 | Measured what ingest sustains: ~16k/s at 512 connections, p99 49 ms |
+| 00:15:15 | "Before" run starts (baseline 2k/s; burst due at ~00:17:45) |
+| 00:15:20–00:16:40 | Prometheus: ingest goroutines 13 → **3,159**, memory 76 → 141 MB, at only 2,000 accepted/s |
+| 00:16:13 | Redpanda: `Segment roll lock contested for {kafka/raw-events-load/2}`; produce ack p99 2.1–2.3 s, 5.0 s at 00:17:00 |
+| 00:17:00 | accepted/s collapses (561/s); scrapes stop; ingest OOMKilled, **before the burst** |
+| 00:24:06 | senders done; 6 restarts; ledger: 95 % lost |
+| 00:26–00:29 | Test of hypothesis 2: same 2×2,048 workers, baseline only: **no OOM**, ~280 goroutines, 30 MB, produce p99 4–86 ms, 0 Redpanda warnings |
+| ~00:35 | Fix: ingest load shedding + IdleTimeout + GOMEMLIMIT; d2 retries with full jitter |
 
 ## Hypotheses
 | # | Hypothesis | How I tested it | Result |
 |---|---|---|---|
-| 1 | (Ahmed's prediction) sender timeouts → events lost | before run + ledger | |
+| 1 | (Ahmed's prediction) sender timeouts → events lost | before run + ledger | ✅ outcome (95 % lost), ✅ timeouts happened (5 s produce waits), but the dominant mechanism was the OOM kill below |
+| 2 | (Claude) too many open connections: 2×2,048 keep-alive connections = ~3,000 goroutines + buffers push ingest past 256 Mi, burst or not | same senders, baseline only, no burst | ❌ no OOM, ~280 goroutines, 30 MB. Connections alone are harmless |
+| 3 | (Claude, from Prometheus) Redpanda slowed (segment-roll stall, as in incident 002); ingest has **no limit on waiting requests**, so in-flight = rate × ack time = 2,000/s × ~2 s ≈ 4,000 requests, each holding memory → OOM | produce p99 and goroutines over time; Redpanda log | ✅ stall at 00:16:13 = the jump in ack time and goroutines; none in the baseline-only run |
 
 ## Root cause
+*(Ahmed: rewrite.)* Ingest had no admission control. Its memory was proportional to arrival rate ×
+downstream latency (Little's law), with no upper bound, so **any** slowdown in Redpanda, here a
+2–5 s segment-roll stall at a gentle 2,000 events/s, turned into thousands of requests waiting
+inside ingest, each holding a goroutine and its body, until the kernel OOM-killed it. A dead ingest
+then refused everything, and the senders, which didn't retry, counted every event as lost. The
+burst was never the trigger: the system fell over at 1/8 of its capacity because one dependency
+paused. That's a cascading failure: a slow dependency became a dead service.
 
 ## Fix
 
