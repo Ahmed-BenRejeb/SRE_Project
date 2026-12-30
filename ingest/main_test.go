@@ -67,3 +67,29 @@ func TestFaultDropIsDeterministic(t *testing.T) {
 		t.Fatalf("event_id 42 with -fault-drop-every 43 must not be dropped (drops now %v)", d)
 	}
 }
+
+// T01: when every slot is taken, the next request is refused AT ONCE with 503 + Retry-After
+// (not queued), and nothing is stored. Simulated by filling the semaphore by hand.
+func TestShedsWhenFull(t *testing.T) {
+	s := &server{slots: make(chan struct{}, 2)}
+	h := s.admit(http.HandlerFunc(s.createEvent))
+	s.slots <- struct{}{}
+	s.slots <- struct{}{} // both slots busy, as if 2 requests were waiting on Redpanda
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(valid)))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("got %d, Retry-After %q; want 503 with Retry-After", w.Code, w.Header().Get("Retry-After"))
+	}
+	if s.stats.shed.Load() != 1 || s.stats.accepted.Load() != 0 {
+		t.Fatalf("shed=%d accepted=%d, want 1 and 0", s.stats.shed.Load(), s.stats.accepted.Load())
+	}
+	<-s.slots // one request finished: the next one gets in
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/events", strings.NewReader(valid)))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("a free slot must admit the request, got %d", w.Code)
+	}
+	if len(s.slots) != 1 {
+		t.Fatalf("the admitted request must give its slot back, %d slots used", len(s.slots))
+	}
+}

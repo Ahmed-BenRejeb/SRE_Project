@@ -34,6 +34,11 @@ spec:
           # "redpanda:9092" is only the *seed*: the headless Service resolves to the pod IP, the
           # client asks it for metadata, and from then on uses the advertised redpanda-0.redpanda... name.
           args: ["-addr", ":8090", "-brokers", "redpanda:9092", "-topic", "raw-events"]
+          env:
+            # T01: Go's GC aims to keep the heap under this soft limit (it collects harder as the heap
+            # nears it), so memory pressure slows ingest down instead of the kernel OOM-killing it at
+            # the 256Mi limit. Below the limit, with room for non-heap memory (stacks, buffers).
+            - {name: GOMEMLIMIT, value: "200MiB"}
           ports:
             - {name: http, containerPort: 8090}
           readinessProbe:

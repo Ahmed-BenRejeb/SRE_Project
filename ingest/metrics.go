@@ -55,4 +55,16 @@ var (
 		Help:    "Time spent in ProduceSync waiting for Redpanda's acknowledgement (acks=all).",
 		Buckets: latencyBuckets,
 	})
+
+	// T01 load shedding: requests refused at the door because -max-inflight were already being served.
+	shed = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "ingest_shed_total",
+		Help: "Requests answered 503 + Retry-After at once because -max-inflight requests were in progress.",
+	})
+	// How many requests are inside the handler right now (waiting for Redpanda, mostly).
+	// Little's law: in-flight = arrival rate x time per request. If Redpanda slows down, this grows.
+	inflight = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ingest_inflight_requests",
+		Help: "POST /events requests currently being handled.",
+	})
 )

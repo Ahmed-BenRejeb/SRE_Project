@@ -38,6 +38,7 @@ type stats struct {
 	rejected      atomic.Int64 // 400: bad JSON or failed validation
 	tooLarge      atomic.Int64 // 413
 	produceFailed atomic.Int64 // 503: valid, but Redpanda did not confirm in time
+	shed          atomic.Int64 // 503 + Retry-After: refused at the door (T01), the event was NOT stored
 }
 
 // server bundles everything the HTTP handlers need. The handlers are methods on *server
@@ -55,6 +56,38 @@ type server struct {
 	// dropEvery=100 -> every event_id divisible by 100 (1%) gets a 202 but is NOT stored (a silent-loss bug);
 	// dupEvery=200  -> every event_id with remainder 1 (0.5%) is stored TWICE (like a retry after a lost reply).
 	dropEvery, dupEvery int64
+
+	// T01: admission control. A buffered channel used as a semaphore: a request takes a slot
+	// (sends a value) and gives it back (receives) when done. nil = no limit.
+	slots chan struct{}
+}
+
+// admit wraps the handler with load shedding. If all slots are taken, answer 503 at once instead
+// of queueing: memory stays bounded (at most cap(slots) requests waiting on Redpanda), and the
+// client learns immediately that it must back off. Before T01, a Redpanda stall made thousands of
+// requests wait inside ingest until the kernel OOM-killed it (incident 005).
+// A 503 from here means "NOT stored, safe to retry". (A 503 from a failed produce means "maybe
+// stored": the retry may create a duplicate, which the trigger removes by event_id.)
+func (s *server) admit(next http.Handler) http.Handler {
+	if s.slots == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// select with a default case never waits: take a slot if one is free, else go to default.
+		select {
+		case s.slots <- struct{}{}:
+			inflight.Inc()
+			// two deferred calls run in reverse order when the handler returns: gauge down, slot back
+			defer func() { <-s.slots }()
+			defer inflight.Dec()
+			next.ServeHTTP(w, req)
+		default:
+			shed.Inc()
+			s.stats.shed.Add(1)
+			w.Header().Set("Retry-After", "1") // seconds; well-behaved clients wait at least this long
+			http.Error(w, "overloaded, retry later", http.StatusServiceUnavailable)
+		}
+	})
 }
 
 // getStats returns the counters as JSON, for tools/lab.
@@ -70,6 +103,7 @@ func (s *server) getStats(w http.ResponseWriter, req *http.Request) {
 		"rejected":       s.stats.rejected.Load(),
 		"too_large":      s.stats.tooLarge.Load(),
 		"produce_failed": s.stats.produceFailed.Load(),
+		"shed":           s.stats.shed.Load(),
 		"kafka":          s.kafka != nil,
 		"started_ns":     s.started.UnixNano(),
 		"pid":            os.Getpid(),
@@ -174,9 +208,9 @@ func (s *server) report(ctx context.Context) {
 			return
 		case <-t.C: // one second passed
 			a := s.stats.accepted.Load()
-			if a != last || s.stats.rejected.Load() > 0 || s.stats.produceFailed.Load() > 0 {
-				log.Printf("accepted=%d (+%d/s) rejected=%d too_large=%d produce_failed=%d",
-					a, a-last, s.stats.rejected.Load(), s.stats.tooLarge.Load(), s.stats.produceFailed.Load())
+			if a != last || s.stats.rejected.Load() > 0 || s.stats.produceFailed.Load() > 0 || s.stats.shed.Load() > 0 {
+				log.Printf("accepted=%d (+%d/s) rejected=%d too_large=%d produce_failed=%d shed=%d",
+					a, a-last, s.stats.rejected.Load(), s.stats.tooLarge.Load(), s.stats.produceFailed.Load(), s.stats.shed.Load())
 			}
 			last = a
 		}
@@ -212,11 +246,15 @@ func main() {
 	linger := flag.Duration("linger", 0, "producer linger: wait this long for more records before sending a batch")
 	dropEvery := flag.Int64("fault-drop-every", 0, "TESTING ONLY: answer 202 but don't store event_ids divisible by N")
 	dupEvery := flag.Int64("fault-dup-every", 0, "TESTING ONLY: store event_ids with remainder 1 (mod N) twice")
+	maxInflight := flag.Int("max-inflight", 1024, "T01: answer 503 + Retry-After at once when this many requests are in progress (0 = no limit)")
 	timeout := flag.Duration("produce-timeout", 5*time.Second, "max time a request waits for Redpanda before answering 503 (records already in flight wait for the ack regardless)")
 	flag.Parse()
 
 	s := &server{print: *printEvents, started: time.Now(), topic: *topic, timeout: *timeout,
 		dropEvery: *dropEvery, dupEvery: *dupEvery}
+	if *maxInflight > 0 {
+		s.slots = make(chan struct{}, *maxInflight)
+	}
 	if *dropEvery > 0 || *dupEvery > 0 {
 		log.Printf("WARNING: FAULT INJECTION ON: drop every %d, duplicate every %d (for testing the ledger)", *dropEvery, *dupEvery)
 	}
@@ -242,13 +280,16 @@ func main() {
 	// the outer one times them. Wrapping (middleware) adds behaviour without touching createEvent.
 	mux := http.NewServeMux()
 	mux.Handle("POST /events", promhttp.InstrumentHandlerDuration(requestSeconds,
-		promhttp.InstrumentHandlerCounter(requests, http.HandlerFunc(s.createEvent))))
+		promhttp.InstrumentHandlerCounter(requests, s.admit(http.HandlerFunc(s.createEvent)))))
 	mux.HandleFunc("GET /stats", s.getStats)
 	mux.Handle("GET /metrics", promhttp.Handler()) // our metrics + Go runtime ones (goroutines, GC, memory)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second, // a client that never finishes its headers can't hold a goroutine forever
+		// T01: a keep-alive connection with no request for 60 s is closed. Each open connection costs
+		// a goroutine and buffers in ingest and in the kernel, even when idle.
+		IdleTimeout: 60 * time.Second,
 	}
 
 	// ctx gets cancelled when SIGTERM (docker stop, kubectl delete) or Ctrl-C arrives.
@@ -278,6 +319,6 @@ func main() {
 	if s.kafka != nil {
 		s.kafka.Close()
 	}
-	log.Printf("final: accepted=%d rejected=%d too_large=%d produce_failed=%d",
-		s.stats.accepted.Load(), s.stats.rejected.Load(), s.stats.tooLarge.Load(), s.stats.produceFailed.Load())
+	log.Printf("final: accepted=%d rejected=%d too_large=%d produce_failed=%d shed=%d",
+		s.stats.accepted.Load(), s.stats.rejected.Load(), s.stats.tooLarge.Load(), s.stats.produceFailed.Load(), s.stats.shed.Load())
 }
