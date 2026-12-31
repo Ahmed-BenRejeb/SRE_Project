@@ -1,5 +1,5 @@
 # T01 — Beam fill
-Status: todo · Arc 1
+Status: doing · Arc 1  (0 lost ✓, refuse fast ✓; left: latency SLO during fills, drain in fills 5–6, why throughput degrades; consumer scaling explained not built. See incident 005)
 
 ## Setup
 Add a "fill" pattern to the sim: a quiet baseline, then a burst for 90 s every 10 min. Set the

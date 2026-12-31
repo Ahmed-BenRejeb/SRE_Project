@@ -147,8 +147,39 @@ Pass criteria (the ticket's "done when"): ledger 0 lost over all 6 fills; sender
 0 restarts; accepted-request p99 < 50 ms; drain ≤ 300 s per fill.
 
 ## Evidence
-| Metric | Before | After |
+Proof run, 31 Dec 22:49–23:57 (systemd unit `t01-proof`; the two earlier attempts died with the
+Claude session that started them: background jobs need their own cgroup).
+
+| Metric | Before (no shedding, no retries) | After (shedding 256 + retries, Redpanda 2 cores) |
 |---|---|---|
+| events sent | 4,620,000 (clean range) | **32,040,000** (6 fills × 2 senders) |
+| **lost (ledger, settled)** | **4,386,585 (95.0 %)** | **0** |
+| failed at the senders | 4,391,358 | **0** (9.04M 503s, all retried) |
+| ingest restarts | 6 (OOMKilled) | **0** in 66 min |
+| ingest memory, max | 256 Mi → killed | **97 Mi** (sampler) |
+| extra copies in Kafka | 23,286 (sim A, overlapping range) | 333 (retries of stored requests; removed by dedupe) |
+| trigger lag, max | n/a | 46,355 messages, drained in seconds |
+| accepted p99 per minute | up to 5,000 ms | median 80.8 ms, worst 658 ms; **41 of 67 minutes > 50 ms** |
+| drain after each burst (target ≤ 300 s) | n/a | 177 · 197 · 204 · 209 · **357** · **~347** s |
+| accepted/s, mean over burst + drain | n/a | 14,670 → 13,258 → 12,369 → 11,681 → 8,826 → 8,242 |
+
+Graphs: `docs/img/t01-before.png`, `docs/img/t01-after.png`.
+
+**Verdict against the ticket's "done when":**
+- ✅ 0 lost across 6 consecutive fills (ledger)
+- ✅ ingest refuses explicitly and fast (503 + Retry-After at once); the sender recovers without
+  making it worse (full-jitter retries, 0 failures, 0 restarts)
+- ❌ accepted requests within the latency SLO during fills: 41 of 67 minutes above 50 ms
+- ⚠️ lag drains within the target set beforehand: 4 of 6 fills (177–209 s, the computed 228 s);
+  fills 5–6 missed (357, ~347 s) because **accepted throughput fell fill after fill**
+- ⚠️ consumers scale on a backlog signal: explained, not built (`design/t01-consumer-scaling.md`)
+
+**Open, for the next round:** why throughput degrades over an hour (14.7k → 8.2k/s mean) with
+ingest memory flat and no restarts. Candidates, none tested yet: the laptop's CPU is fully used
+(Redpanda 2 cores + ingest ~1.5 + d2 ×2 ~2.3 + sims ~0.8 + trigger + ledger ≈ 8 cores) and/or
+thermal throttling; Redpanda's growing log (12 segment-roll warnings in the hour, ack p99 spikes
+to 485 ms); the 256 in-flight limit is still above the latency-safe level under these conditions.
+Next: measure node CPU and CPU frequency over a run; try `-max-inflight 128`.
 
 ## What breaks at 100×
 

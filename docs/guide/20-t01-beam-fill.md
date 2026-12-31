@@ -113,7 +113,14 @@ kills. After round 1: 0 lost, 0 restarts, p99 ~0.4 s. Round 2: p99 77 ms. Step t
 on 2 cores: p99 ~29 ms. Proof run: below.
 
 ### Proof run (6 fills, 90 s at 48k/s every 10 min)
-(filled in from the run)
+![T01 after](../img/t01-after.png)
+
+- **0 lost** over 32,040,000 events (ledger, settled), **0 failed** at the senders, **0 restarts**,
+  ingest memory ≤ 97 Mi. Before: 95 % lost, 6 OOM kills.
+- Accepted p99 per minute: median 80.8 ms, **41 of 67 minutes above the 50 ms SLO** (not met).
+- Drain per fill (target ≤ 300 s, set before the run): 177, 197, 204, 209, 357, ~347 s. Accepted
+  throughput fell fill after fill (14.7k → 8.2k/s mean): the open question for the next round.
+- Verdict and next steps: incident 005, "Evidence".
 
 ## Check
 1. Using Little's law, explain why ingest died at 2,000 events/s although it handles 16,000.
