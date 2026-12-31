@@ -64,6 +64,15 @@ cd drills/d2 && go build -o bin/d2 .
 ```
 Try `-workers 1, 4, 16, 64` and note the `/s` in the `done:` line. In the lab: sender = "d2 worker pool".
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| d2 → ingest | `... \| ./bin/d2 -workers 16 -url http://localhost:8090/events` | `... \| ./bin/d2 -workers 16 -url http://<node-ip>:30090/events` |
+| with retries (T01) | add `-retries 30` | same; for load tests use the tier0-load copy: `http://<node-ip>:31090/events` |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

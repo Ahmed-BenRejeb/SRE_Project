@@ -61,6 +61,16 @@ curl -s http://<node-ip>:30090/metrics | grep '^ingest_'
 curl -s http://<node-ip>:30900/api/v1/query --data-urlencode 'query=sum(rate(ingest_requests_total{code="202"}[1m]))'
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| raw metrics | `curl -s localhost:8090/metrics`, `localhost:8092/metrics`, `localhost:8093/metrics` | same paths on `<node-ip>:30090 / 30092 / 30093` |
+| dashboards, history | none locally (only the lab's live charts) | Grafana `http://<node-ip>:30300`, Prometheus `http://<node-ip>:30900` |
+| quantiles of one test window, no Prometheus | `python3 tools/promhist.py snap http://localhost:8090/metrics ingest_request_duration_seconds` | same URL with `<node-ip>:30090` |
+
 ## Break it (with d2 × 16 running into the cluster)
 | do this | expect on the dashboard |
 |---|---|

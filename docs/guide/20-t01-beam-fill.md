@@ -88,6 +88,16 @@ curl -s http://<node-ip>:31090/stats          # accepted, shed, produce_failed
 cd trigger && uv run ../tools/t01_graph.py --start <ISO time> --end <ISO time> --out /tmp/t01.png
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| the real experiment | not available: needs the tier0-load copy (own topic, fresh ids, Prometheus) | `drills/t01/fill.sh ...` against `<node-ip>:31090` |
+| a small demo of shedding + retries | `cd ingest && go run . -max-inflight 8`, then `uv run sim.py --fill 200,4000,10,30 --limit 20000 \| drills/d2/bin/d2 -workers 64 -retries 30 -url http://localhost:8090/events` and watch `shed` in `curl localhost:8090/stats` | the same `-retries` flags against `:31090` |
+| ledger of a fill | n/a | `uv run ledger.py report --url http://<node-ip>:31093 --start <first id> --count <n>` |
+
 ## Break it
 | do this | expect |
 |---|---|

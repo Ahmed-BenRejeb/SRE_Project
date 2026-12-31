@@ -60,6 +60,17 @@ docker exec redpanda rpk group describe trigger              # members, committe
 ```
 In the lab, "Inside Redpanda" draws the same partitions and each group's position (▲).
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| partitions, offsets | `docker exec redpanda rpk topic describe raw-events -p` | `kubectl -n tier0 exec redpanda-0 -- rpk topic describe raw-events -p` |
+| consumer groups, lag | `docker exec redpanda rpk group describe trigger` | `kubectl -n tier0 exec redpanda-0 -- rpk group describe trigger` |
+| last message of partition 0 | `docker exec redpanda rpk topic consume raw-events -p 0 -o -1 -n 1` | `kubectl -n tier0 exec redpanda-0 -- rpk topic consume raw-events -p 0 -o -1 -n 1` |
+| metrics (lab topic view) | `curl -s localhost:19644/public_metrics` | `curl -s http://<node-ip>:30644/public_metrics` |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

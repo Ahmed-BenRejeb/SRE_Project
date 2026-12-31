@@ -66,6 +66,21 @@ docker compose logs -f trigger                # Ctrl-C to stop following
 docker compose down                           # NOT -v: that deletes the Redpanda data
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| docker compose (local containers) | Kubernetes equivalent |
+|---|---|
+| `docker compose up -d` | `git push` → ArgoCD syncs `deploy/` (or `kubectl apply -k deploy/tier0`) |
+| `docker compose ps -a` | `kubectl -n tier0 get pods -o wide` |
+| `docker compose logs -f trigger` | `kubectl -n tier0 logs trigger-0 -c trigger -f` |
+| `docker compose stop trigger` | `kubectl -n tier0 scale sts/trigger --replicas=0` |
+| `docker compose kill -s SIGKILL trigger` | lab "☠ kill -9" (crictl), not `kubectl delete pod` (SIGTERM first) |
+| a named volume (`tier0-redpanda`) | a PersistentVolumeClaim (`data-redpanda-0`) |
+| service name `redpanda:9092` on the compose network | Service DNS `redpanda.tier0.svc.cluster.local:9092` |
+| `localhost:8090` (published port) | `<node-ip>:30090` (NodePort) |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

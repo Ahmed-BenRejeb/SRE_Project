@@ -79,6 +79,17 @@ kubectl -n tier0 exec deploy/redis -- redis-cli --scan --pattern 'h1:*:pt20*' | 
 ```
 Lab: spectrum card → **Query the lake** → min pt 20 → Query. The pink curve is the API's answer.
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| start it | `docker compose up -d minio postgres redis api` (plus the trigger with the lake on) | running: `kubectl -n tier0 get pods -l app=api` |
+| query | `curl -s 'localhost:8094/histogram?min_pt=20'` | `just api-query "min_pt=20"` (= `curl http://<node-ip>:30094/histogram?...`) |
+| the 8 checks | `just lake-check` | `just lake-check-k8s` |
+| Redis keys | `docker compose exec redis redis-cli info keyspace` | `kubectl -n tier0 exec deploy/redis -- redis-cli info keyspace` |
+
 ## Break it
 | do this | expect |
 |---|---|

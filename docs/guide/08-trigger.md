@@ -77,6 +77,18 @@ curl -s localhost:8092/stats
 cd trigger && uv run compare.py          # stop the trigger first (or wait 5 s): "MATCH, 0 of 2999 bins differ"
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| counters | `curl -s localhost:8092/stats` | `curl -s http://<node-ip>:30092/stats` |
+| live histogram (JSON) | `curl -s localhost:8092/histogram` | `curl -s http://<node-ip>:30092/histogram` |
+| live == offline, bin for bin | `cd trigger && uv run compare.py` (reads the local checkpoint) | `just compare-k8s` (copies the pod's checkpoint out first) |
+| kill -9 | lab "☠ kill -9" on the trigger card | same button (it SIGKILLs the container via crictl), or `kubectl -n tier0 delete pod trigger-0` (that one is a SIGTERM) |
+| logs | the lab's log panel | `kubectl -n tier0 logs trigger-0 -c trigger -f` |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

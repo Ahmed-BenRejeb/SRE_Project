@@ -59,6 +59,16 @@ oha -z 10s -c 16 -m POST -H 'Content-Type: application/json' \
   -d '{"v":1,"dataset":"oha","event_id":1,"sent_at_ns":1,"muons":[]}' http://localhost:8090/events
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| ingest producing to Redpanda | `cd ingest && go run .` (→ `localhost:19092`) | the ingest pod (→ `redpanda:9092`, inside the cluster) |
+| sender = ingest = Kafka | sim's `accepted=`, `curl localhost:8090/stats`, `rpk topic describe raw-events -p` (sum of high watermarks) | same with `:30090` and `kubectl -n tier0 exec redpanda-0 -- rpk topic describe raw-events -p` |
+| oha load test | `oha ... http://localhost:8090/events` | `oha ... http://<node-ip>:31090/events` (the tier0-load copy: keeps the proven topic clean) |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

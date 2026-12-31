@@ -55,6 +55,16 @@ uv run sim.py --rate 0 --limit 200000 > /dev/null    # max speed: ~74k events/s 
 uv run sim.py --start 5000 --limit 3                 # event_ids 5000..5002, same output every time
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| print events | `uv run sim.py --rate 5 --limit 10` | same: the sim runs on your laptop in both cases |
+| send to ingest | `uv run sim.py --rate 2000 --limit 20000 --url http://localhost:8090/events` | `... --url http://<node-ip>:30090/events` (or `:31090` for the tier0-load copy) |
+| replay a range | `--start 5000 --limit 3` | same; in k8s, re-sending ids already in the topic only adds duplicates (skipped by the trigger) |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

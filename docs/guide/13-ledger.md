@@ -60,6 +60,50 @@ cd trigger && uv run ledger.py report --url http://<node-ip>:30093 --start 0 --c
 # lab: "Ledger (T00.5)" panel → first event_id + how many → Run report
 ```
 
+
+## Reading a report, line by line
+Example: the full replay (`just ledger-k8s`).
+```
+  expected (event_ids sent)            61,540,413   ids 0 .. 61,540,412
+  in Kafka (at least once)             61,540,413
+  LOST before Kafka                             0
+  ids duplicated in Kafka                 319,547   319,547 extra copies
+  counted by the trigger               61,540,413
+  LOST after Kafka (not counted)                0
+  LOST end to end                               0
+  duplicates in the histogram                   0   by construction: 319,547 removed by the trigger
+  written to storage (lake rows)       24,067,843   159 committed files
+  ids written twice                             0
+  in storage, never counted                     0
+  selected = in storage + pending      24,067,843   OK
+  ledger lag 0 · trigger lag 0 · SETTLED: these numbers are final
+```
+| line | meaning | where it comes from | if it's not what you expect |
+|---|---|---|---|
+| expected | the event_ids you *say* were sent: the window `--start`/`--count` | your command | the ledger only knows what you tell it; a wrong window makes everything look lost |
+| in Kafka (at least once) | ids with ≥ 1 copy in the topic | the ledger's own consumer group, reading message keys | |
+| **LOST before Kafka** | expected − in Kafka: never stored | | the sender or ingest dropped them (a crash, a 503 not retried, a rollout). The examples tell you *when* (ids are in time order) |
+| ids duplicated in Kafka | ids with ≥ 2 copies; "extra copies" counts the surplus | the same counts | harmless here (the trigger dedupes), but a big number means retries or a replay overlap |
+| counted by the trigger | ids in the trigger's seen list | the trigger's `GET /seen` | |
+| **LOST after Kafka** | in Kafka but not counted | in Kafka AND NOT seen | the trigger is behind (check "trigger lag"), or it lost state (a checkpoint bug) |
+| **LOST end to end** | expected but not counted | | the number your SLO is about: completeness = 0 |
+| duplicates in the histogram | always 0 by design | the seen list makes a second copy a no-op | if the histogram ≠ offline, this design is broken |
+| written to storage | rows in the lake for ids in the window | catalog (committed files) + the `event_id` column of each | only selected pairs are stored, so this is ~39 % of counted |
+| ids written twice | duplicate event_ids across lake files | | an orphan file that wasn't overwritten (step 13) |
+| in storage, never counted | a lake row whose id the trigger never counted | lake ids NOT in seen | impossible unless something is badly broken |
+| selected = in storage + pending | the trigger's selected count vs rows in files + rows waiting for the next file | the trigger's `/lake` | a mismatch = rows lost between the trigger and MinIO |
+| lag / SETTLED | how far the ledger and trigger are behind the end of the topic | the consumer positions | **NOT settled = numbers still moving**: "lost after Kafka" may just be "not read yet". Wait, re-run |
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| report (3 books) | `cd trigger && uv run ledger.py report --url http://localhost:8093 --start 0 --count 100000` | `... --url http://<node-ip>:30093 --start 0 --count 61540413` |
+| report with storage (4 books) | needs MinIO + Postgres locally: `just lake-check` setup | `just ledger-k8s` |
+| the T01 load copy | n/a | `uv run ledger.py report --url http://<node-ip>:31093 --start 30000000 --count ...` |
+| ledger counters | `curl -s localhost:8093/stats` | `curl -s http://<node-ip>:30093/stats` |
+
 ## Break it: the self-test (local, on a scratch topic)
 ```bash
 docker exec redpanda rpk topic create t005 -p 3

@@ -80,6 +80,17 @@ curl -s http://<node-ip>:30090/stats                  # ingest through its NodeP
 just compare-k8s                                       # copies the trigger's checkpoint out, compares
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| where things run | processes on your laptop (`just lab`) | pods on 4 nodes: `kubectl -n tier0 get pods -o wide` |
+| ingest counters | `curl -s localhost:8090/stats` | `curl -s http://<node-ip>:30090/stats` |
+| send 100k events | `... \| drills/d2/bin/d2 -workers 16 -url http://localhost:8090/events` | `... -url http://<node-ip>:30090/events` |
+| live == offline | `cd trigger && uv run compare.py` | `just compare-k8s` |
+
 ## Break it (watch the lab's pod cards and event list)
 | do this | expect |
 |---|---|

@@ -57,10 +57,27 @@ Open the lab at <http://localhost:8800>. Only run one lab at a time.
 
 ## Addresses you'll use
 
+The same service has a different address depending on how it runs. Inside Kubernetes, a container
+listens on its own port (e.g. 8092), but from your laptop only the **NodePort** (e.g. 30092) is
+reachable: kube-proxy opens it on every node and forwards it to the pod. `curl localhost:8092`
+answers only when the trigger runs locally (`just lab`).
+
+| service | local (`just lab` / compose) | Kubernetes `tier0` | `tier0-load` (T01) | `tier0-dev` (Tilt) |
+|---|---|---|---|---|
+| ingest | `localhost:8090` | `<node-ip>:30090` | `<node-ip>:31090` | `localhost:18090` |
+| trigger | `localhost:8092` | `<node-ip>:30092` | `<node-ip>:31092` | `localhost:18092` |
+| ledger | `localhost:8093` | `<node-ip>:30093` | `<node-ip>:31093` | n/a |
+| query API | `localhost:8094` | `<node-ip>:30094` | n/a | `localhost:18094` |
+| Redpanda (Kafka) | `localhost:19092` | inside the cluster only (`redpanda.tier0.svc.cluster.local:9092`) | same broker | same broker |
+| Redpanda admin / metrics | `localhost:19644` | `<node-ip>:30644` | | |
+| MinIO (S3) | `localhost:9000` | `<node-ip>:30910` | n/a | shared |
+| Postgres (catalog) | `localhost:5432` | `<node-ip>:30543` (the primary) | n/a | shared |
+| Grafana / Prometheus | n/a | `<node-ip>:30300` / `<node-ip>:30900` | same | same |
+
 ```bash
-kubectl --context k3d-dev get nodes -o wide        # node IPs (172.28.0.x); any node works for a NodePort
-# NodePorts on any node IP:  ingest 30090 · trigger 30092 · ledger 30093 · Redpanda admin 30644
-#                            Grafana 30300 · Prometheus 30900
+kubectl --context k3d-dev get nodes -o wide        # node IPs (172.28.0.x); any node works for a NodePort.
+                                                   # They change after a reboot: the lab and `just` recipes look them up.
+curl -v http://<node-ip>:30092/stats                # -v, not -s: a wrong port then says "Connection refused" instead of nothing
 ```
 
 ## The safety rules (learned the hard way)

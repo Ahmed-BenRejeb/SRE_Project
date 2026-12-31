@@ -66,6 +66,17 @@ cd detector-sim && uv run sim.py --rate 2000 --limit 20000 --url http://localhos
 ```
 The sim's final `accepted=` must equal ingest's `accepted` in `/stats`.
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| start ingest | `cd ingest && go run . -brokers ""` (count-only) or the lab's ingest panel | already running: `kubectl -n tier0 get pods -l app=ingest` |
+| send one event | `curl -s -w ' %{http_code}\n' -XPOST localhost:8090/events -d '{"v":1,"dataset":"t","event_id":1,"sent_at_ns":1,"muons":[]}'` | same with `http://<node-ip>:30090/events` |
+| counters | `curl -s localhost:8090/stats` | `curl -s http://<node-ip>:30090/stats` |
+| logs | the terminal running `go run` | `kubectl -n tier0 logs deploy/ingest -f` |
+
 ## Break it
 | do this | expect | see it |
 |---|---|---|

@@ -55,6 +55,16 @@ Ingest **rejects**: unknown `v`, missing or wrongly typed fields, `event_id < 0`
 cd detector-sim && uv run sim.py --rate 0 --limit 3      # three real events, one per line
 ```
 
+
+## Local and Kubernetes
+Same check, two ways. **Local** = `just lab` (processes on your laptop, Redpanda in Docker). **Kubernetes** = `just lab-k8s` (pods in k3d; from your laptop only NodePorts work: `<node-ip>` from `kubectl get nodes -o wide`). Ports: see page 00.
+
+| what | local | Kubernetes |
+|---|---|---|
+| see real events | `cd detector-sim && uv run sim.py --rate 0 --limit 3` | same (the sim always runs on your laptop) |
+| see an event as stored in Kafka | `docker exec redpanda rpk topic consume raw-events -n 1` | `kubectl -n tier0 exec redpanda-0 -- rpk topic consume raw-events -n 1` |
+| a bad event is refused | `curl -s -w ' %{http_code}\n' -XPOST localhost:8090/events -d '{"v":2}'` → 400 | same with `http://<node-ip>:30090/events` |
+
 ## Break it (after step 4, with ingest running on :8090)
 | do this | expect |
 |---|---|
