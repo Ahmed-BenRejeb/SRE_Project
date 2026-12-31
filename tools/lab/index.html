@@ -390,6 +390,7 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
         <li><b>Step 16 · Tilt.</b> <code>just dev</code>, open <a href="http://localhost:10350" target="_blank">localhost:10350</a>. Click "send-20k-events", then "lake-check-dev". Now change the <code>/healthz</code> answer in <code>api.py</code> and save: how long until <code>curl localhost:18094/healthz</code> shows it? Why was there no image build?</li>
         <li><b>Tilt restarts are kill -9s.</b> Add a comment to <code>trigger.py</code> and save, then look at trigger-dev's log in Tilt: is there a "stopping: final checkpoint" line? Why is losing up to 5 s of state harmless here? (<code>just dev-down</code> when done.)</li>
         <li><b>D3 · tests.</b> <code>just test-pg</code>: 27 Python + Go tests in seconds. Plant a bug (e.g. remove the dedupe check in <code>apply_batch</code>), predict which test fails, run, put it back. Then swap the order in <code>flush_lake()</code>: why does no test catch that one?</li>
+        <li><b>T01 · beam fill.</b> <code>START_A=0 START_B=30000000 D2_ARGS="-retries 30" drills/t01/fill.sh 2 240 90 24000 1000 2048 /tmp/t01</code> against <code>tier0-load</code>. In Grafana watch ingest goroutines and 503s. Then run it with <code>D2_ARGS=""</code> (no retries): how many does the ledger (<code>:31093</code>) lose? Why does a smaller <code>-max-inflight</code> make accepted requests faster but the fill longer?</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -1306,7 +1307,7 @@ const CODE = {
   'k.trig.env':    ['trigger: S3 endpoint + keys from the Secret', 'deploy/tier0/trigger.yaml', '# Step 13: where to write', 8],
   'co.minio':      ['compose.yaml: MinIO for the local lab', 'compose.yaml', '  minio:', 15],
   'cat.why':       ['catalog.py: why a catalog, and the 3-step commit', 'trigger/catalog.py', 'The catalog is the COMMIT POINT', 17],
-  'cat.schema':    ['catalog.py: the lake_files table', 'trigger/catalog.py', 'CREATE TABLE IF NOT EXISTS lake_files', 14],
+  'cat.schema':    ['catalog.py: the lake_files table', 'trigger/catalog.py', 'CREATE TABLE IF NOT EXISTS {table}', 14],
   'cat.upsert':    ['catalog.py: UPSERT = the commit (one connection per flush)', 'trigger/catalog.py', 'def upsert(self, row: dict)', 9],
   'tr.commit':     ['trigger: ② commit the row between PUT and checkpoint', 'trigger/trigger.py', '# ② the commit point', 24],
   'k.cnpg':        ['CNPG Cluster: 2 instances, async replication (T6 risk)', 'deploy/catalog/cluster.yaml', 'kind: Cluster', 26],
@@ -1324,6 +1325,12 @@ const CODE = {
   'tilt.secrets':  ['Tiltfile: copy the Secrets into tier0-dev', 'Tiltfile', 'COPY_SECRET = ', 10],
   'k.dev':         ['deploy/dev: the dev copy (not in ArgoCD)', 'deploy/dev/dev.yaml', '# Step 16', 14],
   'cat.table':     ['catalog.py: the table name is configurable (dev vs prod)', 'trigger/catalog.py', 'class Catalog:', 12],
+  'in.admit':      ['ingest: load shedding (semaphore, 503 + Retry-After)', 'ingest/main.go', 'func (s *server) admit(', 28],
+  'd2.backoff':    ['d2: exponential backoff with full jitter', 'drills/d2/main.go', 'func backoff(', 14],
+  'd2.retry':      ['d2: which failures are retried', 'drills/d2/main.go', 'Retry only what may succeed later', 9],
+  'sim.fill':      ['sim: the beam-fill pattern', 'detector-sim/sim.py', 'def rate_at(', 7],
+  'k.load':        ['tier0-load: an overlay of tier0 with its own topic', 'deploy/load/kustomization.yaml', 'apiVersion', 30],
+  'k.rp.smp':      ['Redpanda --smp=2 (thread-per-core)', 'deploy/redpanda/statefulset.yaml', 'T01: 2 cores', 6],
   'lab.crikill': ['lab: a real kill -9 under Kubernetes (crictl)', 'tools/lab/lab.py', 'def cri_kill', 18],
 };
 // The code behind each slide, by deck and slide index.
@@ -1338,6 +1345,7 @@ const SLIDE_CODE = {
   s14: [['cat.why', 'tr.commit', 'cat.upsert', 'cat.schema'], ['k.cnpg', 'k.cnpgop', 'cat.why'], ['lc.catalog', 'cat.schema']],
   s15: [['api.flow', 'api.filehist', 'api.cut', 'k.api'], ['api.why', 'k.redis'], ['lake.f64', 'lc.api']],
   s16: [['tilt.file'], ['k.dev', 'tilt.secrets', 'cat.table']],
+  t01: [['in.admit', 'sim.fill'], ['in.admit', 'd2.backoff', 'd2.retry'], ['k.rp.smp', 'k.load']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2402,6 +2410,53 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  const stepT01 = [
+    { title: '1 · Little\'s law: why a slow dependency kills the service in front of it',
+      text: ['<b>Little\'s law</b>: requests in flight = arrival rate × time per request. It holds for any stable queue, with no assumptions about the traffic.',
+             'Ingest normally answers in ~1 ms, so at 2,000 events/s only ~2 requests are inside it. When Redpanda stalled (a segment roll, as in incident 002) acks took ~2 s: 2,000/s × 2 s ≈ <b>4,000 requests</b> waiting inside ingest, each holding a goroutine and its body.',
+             'Measured: goroutines 13 → 3,159, memory 76 → 141 MB, then <b>OOMKilled</b> (6×), CrashLoopBackOff, and 95 % of events lost. At 1/8 of capacity, <b>before the burst even started</b>.',
+             'That\'s a cascading failure: a <i>slow</i> dependency became a <i>dead</i> service, because ingest had no upper bound on waiting work.'],
+      draw(t) {
+        const T = t % 12, slow = T > 4, w = slow ? Math.min(1, (T - 4) / 4) : 0;
+        box(40, 120, 180, 90, 'sender', '--sim', '2,000/s');
+        box(470, 100, 260, 130, slow ? 'ingest: ' + Math.round(2 + w * 3998) + ' waiting' : 'ingest: ~2 waiting', slow && w > 0.8 ? '--crit' : '--ingest', slow ? 'goroutines + bodies pile up' : '');
+        box(960, 120, 200, 90, 'Redpanda', slow ? '--warn' : '--kafka', slow ? 'ack takes ~2 s' : 'ack ~1 ms');
+        arrow(222, 165, 468, 165, C('--sim')); arrow(732, 165, 958, 165, C('--kafka'));
+        const n = Math.round(4 + w * 60);
+        for (let i = 0; i < n; i++) rr(485 + (i % 16) * 15, 196 + Math.floor(i / 16) * 8, 11, 6, 2, soft(w > 0.8 ? '--crit' : '--ingest', 70), null);
+        tx('in flight = rate × time per request', 600, 290, C('--text'), 13, 800);
+        status(!slow ? '1 ms per request: almost nothing waits' : w < 0.8 ? 'acks slow down: waiting work grows ×1000' : 'memory limit reached → OOMKilled', w > 0.8 ? '--crit' : undefined);
+      } },
+    { title: '2 · Refuse fast, retry with jitter: overload moves to where it can wait',
+      text: ['<b>Load shedding</b> in ingest: at most <code>-max-inflight</code> requests inside (a semaphore tried with <code>select … default</code>, which never waits). The next one gets <b>503 + Retry-After</b> immediately: not stored, safe to retry. Memory is now bounded by design.',
+             '<b>The sender</b> (d2) retries 503s and timeouts with exponential backoff and <b>full jitter</b>: a random wait in [0, min(cap, base·2ⁿ)]. Without the randomness, everyone refused at the same moment retries at the same moment (a thundering herd).',
+             'Round 1 (limit 1,024): 0 lost, 0 restarts, but accepted p99 ~0.4 s (1,024 waiting ≈ 80 ms each by Little). Round 2 (limit 256, the knee of the measured capacity curve): p99 77 ms → then ~29 ms with Redpanda on 2 cores.',
+             'Shedding doesn\'t add capacity: the burst now waits <b>at the sender</b> (its buffer), like a detector\'s front-end buffer, instead of inside ingest where it kills the process.'],
+      draw(t) {
+        const T = t % 12;
+        box(40, 110, 200, 110, 'sender', '--sim', 'buffer + retries');
+        box(500, 100, 240, 130, 'ingest', '--ingest', '256 slots');
+        box(960, 120, 200, 90, 'Redpanda', '--kafka');
+        for (let i = 0; i < 16; i++) rr(515 + (i % 8) * 27, 188 + Math.floor(i / 8) * 18, 22, 14, 3, soft('--ingest', 70), null);
+        arrow(242, 150, 498, 150, C('--sim')); arrow(742, 165, 958, 165, C('--kafka'));
+        const k = Math.floor((T * 3) % 8);
+        for (let i = 0; i < 8; i++) { const ph = ((T * 1.3 + i * 0.37) % 3) / 3; if (i % 3 === 0) { const x = lerp(498, 260, ph); tx('503', x, 210 + (i % 2) * 14, C('--crit'), 11, 800); } }
+        tx('full jitter: wait = random(0, min(cap, base·2ⁿ))', 240, 270, C('--text-2'), 11, 700);
+        status('refused at once, retried later at random times: 0 lost, memory bounded', '--good');
+      } },
+    { title: '3 · Find the bottleneck before you scale it (and the wrong turn)',
+      text: ['A 2nd ingest pod at the same load: <b>no more throughput, latency doubled</b>. More pods only meant more requests waiting on the same downstream.',
+             'First conclusion: "Redpanda runs on one core (<code>--smp=1</code>), that\'s the ceiling". Gave it 2 cores: p99 improved (37 → 29 ms), throughput <b>didn\'t move</b> (~15k/s). Producer linger 5 ms: no change either.',
+             'Measured saturation instead of guessing: Redpanda ~0.3 of 2 cores, ingest ~1.5 cores, neither saturated. <code>oha</code> through the same NodePort: <b>26k/s accepted</b>. The ~15k/s ceiling was mostly <b>my load generator</b> (sim → d2), not the pipeline.',
+             'Lesson for the interview: "throughput didn\'t change after the change" means the change wasn\'t on the critical path. Check each candidate\'s saturation (CPU, queueing) first.'],
+      draw(t) {
+        const T = t % 12, rows = [['2 ingest pods', '≈15k/s, p99 ×2', 0], ['Redpanda 2 cores', '≈15k/s, p99 37→29 ms', 1], ['linger 5 ms', '≈15k/s', 2], ['oha via NodePort', '26k/s ✓', 3]];
+        rows.forEach(([a, b, i]) => { const y = 40 + i * 62, on = T > 1 + i * 2; rr(80, y, 1040, 50, 8, on ? soft(i === 3 ? '--good' : '--warn', 22) : C('--grid'), C('--border'), 1);
+          tx(a, 110, y + 31, C('--text'), 13, 800, 'left'); if (on) tx(b, 560, y + 31, C('--text'), 13, 700, 'left'); });
+        status(T > 7 ? 'the pipeline was faster than the tool measuring it' : 'each test removed one candidate…', T > 7 ? '--good' : undefined);
+      } },
+  ];
+
   const DECKS = [
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
@@ -2413,6 +2468,7 @@ async function renderCode(el, keys, sel, pinned) {
     {id: 's14', label: 'Step 14 · catalog', h2: 'Step 14: the Postgres catalog (CNPG), slowly', slides: step14},
     {id: 's15', label: 'Step 15 · query API', h2: 'Step 15: the query API and its cache, slowly', slides: step15},
     {id: 's16', label: 'Step 16 · Tilt', h2: 'Step 16: the fast edit loop (Tilt), slowly', slides: step16},
+    {id: 't01', label: 'T01 · beam fill', h2: 'T01: overload, load shedding, and the bottleneck hunt', slides: stepT01},
   ];
   const qs = new URLSearchParams(location.search);
   let deck = DECKS.find(d => d.id === qs.get('deck')) || DECKS[0], slides = deck.slides;
