@@ -28,7 +28,11 @@ spec:
             - redpanda
             - start
             - --mode=dev-container
-            - --smp=1
+            # T01: 2 cores. Redpanda is thread-per-core (Seastar): each core runs one shard that owns
+            # some partitions and does all their work. With --smp=1, one core did every produce in the
+            # cluster: the measured ceiling (~15k events/s), and a 2nd ingest pod added nothing.
+            # Core count can go up, not down; partitions are rebalanced onto the new shard.
+            - --smp=2
             - --memory=1G
             - --kafka-addr=internal://0.0.0.0:9092
             # What clients are told to connect to: this pod's stable DNS name. $(POD_NAME) is
@@ -45,7 +49,7 @@ spec:
             httpGet: {path: /v1/status/ready, port: admin}
             periodSeconds: 5
           resources:
-            requests: {cpu: 500m, memory: 1Gi}   # what the scheduler reserves on a node
+            requests: {cpu: 1000m, memory: 1Gi}  # what the scheduler reserves on a node (2 shards)
             limits: {memory: 1536Mi}             # above this the kernel OOM-kills the container
           volumeMounts:
             - {name: data, mountPath: /var/lib/redpanda/data}
