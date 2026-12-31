@@ -26,6 +26,9 @@ from pathlib import Path
 from urllib.parse import parse_qs
 from urllib.request import urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gamemaster  # noqa: E402  (break-fix levels; spoilers inside)
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PIPELINE = Path(os.environ["LAB_PIPELINE"]) if os.environ.get("LAB_PIPELINE") else HERE / "pipeline.json"
@@ -723,6 +726,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/state":
             self._json(LAB.state(int(q.get("since", 0)), q.get("pv", "")))
+        elif path == "/api/game":              # game master: levels + the active game (no spoilers)
+            self._json(gamemaster.public())
         elif path == "/api/snippet":
             self._json(*snippet(parse_qs(query)))
         elif path == "/guide":                 # the project guide, a page of its own
@@ -787,6 +792,14 @@ class Handler(BaseHTTPRequestHandler):
             "/api/k8s/scale": lambda: LAB.k8s_scale(str(args.get("workload", "")), int(args.get("replicas", -1))),
             "/api/k8s/delete": lambda: LAB.k8s_delete_pod(str(args.get("pod", ""))),
         }
+        g = re.fullmatch(r"/api/game/(start|hint|check|solution|giveup)", self.path)
+        if g:   # game master: these run kubectl and may take a minute (rollouts); answered when done
+            fn = {"start": gamemaster.start, "hint": gamemaster.hint, "check": gamemaster.check,
+                  "solution": gamemaster.solution, "giveup": gamemaster.give_up}[g[1]]
+            try:
+                return self._json(fn(str(args.get("id", ""))))
+            except Exception as e:  # noqa: BLE001: show it in the page instead of dropping the request
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
         m = re.fullmatch(r"/api/proc/([\w-]+)/(start|term|kill)", self.path)
         if m:
             err = LAB.generic_action(m[1], m[2])

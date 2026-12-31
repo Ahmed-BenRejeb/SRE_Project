@@ -234,6 +234,24 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
   </section>
 
   <!-- ===== ledger report (T00.5) ===== -->
+  <!-- ===== game master: break-fix levels (tools/lab/gamemaster.py: spoilers, don't open) ===== -->
+  <section class="card" id="game-card">
+    <div class="card-head"><h2 style="margin:0">Game master · break-fix levels</h2>
+      <span class="hint" style="margin:0">Each level breaks one thing in <b>tier0</b> (Kubernetes) and pages you with the symptom only. Find it, fix it with kubectl/curl/Grafana, then "Check my fix". One level at a time. Don't open <code>tools/lab/gamemaster.py</code> or <code>.gamemaster/</code>: spoilers.</span></div>
+    <div id="gm-levels" class="row" style="gap:8px;flex-wrap:wrap"></div>
+    <div id="gm-active" style="display:none;margin-top:12px">
+      <div id="gm-page" style="padding:12px 14px;border-radius:10px;background:var(--crit-soft);border:1px solid var(--crit);font-weight:700"></div>
+      <div class="row" style="gap:8px;margin-top:10px;align-items:center">
+        <span id="gm-timer" class="hint" style="margin:0;font-family:var(--mono)"></span>
+        <button id="gm-hint">Hint</button><button id="gm-check" class="go">Check my fix</button>
+        <button id="gm-sol">Show solution</button><button id="gm-giveup" class="danger">Give up (revert)</button>
+        <span id="gm-msg" class="hint" style="margin:0"></span></div>
+      <ol id="gm-hints" style="margin:10px 0 0"></ol>
+      <div id="gm-solution" style="display:none;margin-top:10px;padding:12px 14px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)"></div>
+    </div>
+    <p class="hint" id="gm-done"></p>
+  </section>
+
   <section class="card" id="ledger-card" style="display:none">
     <div class="card-head"><h2 style="margin:0">Ledger (T00.5): did every event arrive, exactly once?</h2>
       <label class="hint" style="margin:0 0 0 auto">first event_id <input id="lg-start" type="number" value="0" min="0" style="width:110px"></label>
@@ -391,6 +409,7 @@ svg text.codeword:hover { fill: var(--accent, #257de0); }
         <li><b>Tilt restarts are kill -9s.</b> Add a comment to <code>trigger.py</code> and save, then look at trigger-dev's log in Tilt: is there a "stopping: final checkpoint" line? Why is losing up to 5 s of state harmless here? (<code>just dev-down</code> when done.)</li>
         <li><b>D3 · tests.</b> <code>just test-pg</code>: 27 Python + Go tests in seconds. Plant a bug (e.g. remove the dedupe check in <code>apply_batch</code>), predict which test fails, run, put it back. Then swap the order in <code>flush_lake()</code>: why does no test catch that one?</li>
         <li><b>T01 · beam fill.</b> <code>START_A=0 START_B=30000000 D2_ARGS="-retries 30" drills/t01/fill.sh 2 240 90 24000 1000 2048 /tmp/t01</code> against <code>tier0-load</code>. In Grafana watch ingest goroutines and 503s. Then run it with <code>D2_ARGS=""</code> (no retries): how many does the ledger (<code>:31093</code>) lose? Why does a smaller <code>-max-inflight</code> make accepted requests faster but the fill longer?</li>
+        <li><b>Game master.</b> The Game master card above: start with ⭐ "Nobody home". Write your first hypothesis before touching anything, and write each level up in <code>incidents/</code>.</li>
         <li><b>Hot partition.</b> Run oha for 5 s, then look at the topic view: why does one partition get all of it? (oha sends the same event_id every time.)</li>
       </ol>
     </div>
@@ -583,6 +602,46 @@ $('lq-go').onclick = async () => {
   } catch (e) { setText('lq-out', 'API: ' + e.message); }
 };
 $('lq-clear').onclick = () => { charts.spec.data.datasets.length = 1; charts.spec.update('none'); setText('lq-out', ''); };
+
+/* ---------------- game master (break-fix levels) ---------------- */
+let gm = null;
+const mdLite = t => escH(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>').split(/\n\n+/).map(p => `<p>${p}</p>`).join('');
+function gmRender() {
+  if (!gm) return;
+  const a = gm.active;
+  $('gm-levels').innerHTML = gm.levels.map(l => {
+    const sv = l.solved ? ` ✓ ${Math.floor(l.solved.seconds / 60)}m${String(l.solved.seconds % 60).padStart(2, '0')}s, ${l.solved.hints} hint${l.solved.hints === 1 ? '' : 's'}${l.solved.solution ? ', solution read' : ''}` : '';
+    return `<button data-gm="${l.id}" ${a ? 'disabled' : ''} title="${l.n_hints} hints">${'⭐'.repeat(l.stars)} ${escH(l.title)}${sv}</button>`;
+  }).join('');
+  $('gm-levels').querySelectorAll('button').forEach(b => b.onclick = () => gmAct('start', b.dataset.gm, 'breaking something… (up to a minute)'));
+  $('gm-active').style.display = a ? '' : 'none';
+  if (!a) return;
+  $('gm-page').textContent = a.page;
+  $('gm-hints').innerHTML = a.hints.map(h => `<li>${escH(h)}</li>`).join('');
+  const lv = gm.levels.find(l => l.id === a.id), left = lv.n_hints - a.hints.length;
+  $('gm-hint').textContent = left ? `Hint (${left} left)` : 'No hints left'; $('gm-hint').disabled = !left;
+  $('gm-solution').style.display = a.solution ? '' : 'none';
+  if (a.solution) $('gm-solution').innerHTML = '<b>Solution</b>' + mdLite(a.solution);
+}
+async function gmLoad() { try { gm = await (await fetch('/api/game')).json(); gmRender(); } catch {} }
+async function gmAct(action, id, busy) {
+  setText('gm-msg', busy || '…');
+  try {
+    const r = await (await fetch(`/api/game/${action}`, {method: 'POST', body: JSON.stringify({id})})).json();
+    if (r.error) { setText('gm-msg', r.error); return; }
+    if (action === 'check') {
+      setText('gm-msg', r.fixed ? `✅ FIXED in ${Math.floor(r.seconds / 60)}m${String(r.seconds % 60).padStart(2, '0')}s with ${r.hints} hint(s). ${r.detail}` : `❌ not fixed yet: ${r.detail}`);
+      if (r.fixed) { setText('gm-done', `Last solved: ${r.detail}. Write it up: incidents/NNN-… (symptom, hypotheses incl. wrong ones, root cause, fix, evidence).`); }
+    } else setText('gm-msg', action === 'giveup' ? 'reverted: the system is back to normal' : '');
+    await gmLoad();
+  } catch (e) { setText('gm-msg', 'lab: ' + e); }
+}
+$('gm-hint').onclick = () => gm?.active && gmAct('hint', gm.active.id);
+$('gm-check').onclick = () => gm?.active && gmAct('check', gm.active.id, 'testing the system…');
+$('gm-sol').onclick = () => gm?.active && confirm('Show the solution? Try a hint first.') && gmAct('solution', gm.active.id);
+$('gm-giveup').onclick = () => gm?.active && confirm('Revert the fault and end this level?') && gmAct('giveup', gm.active.id, 'reverting…');
+setInterval(() => { if (gm?.active) { const s = Math.floor(Date.now() / 1000 - gm.active.started); setText('gm-timer', `⏱ ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); } }, 1000);
+gmLoad();
 
 /* ---------------- ledger report (T00.5) ---------------- */
 setInterval(() => { $('ledger-card').style.display = (pipe?.nodes || []).some(n => n.report_url) ? '' : 'none'; }, 1000);
