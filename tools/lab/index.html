@@ -1346,6 +1346,7 @@ const SLIDE_CODE = {
   s15: [['api.flow', 'api.filehist', 'api.cut', 'k.api'], ['api.why', 'k.redis'], ['lake.f64', 'lc.api']],
   s16: [['tilt.file'], ['k.dev', 'tilt.secrets', 'cat.table']],
   t01: [['in.admit', 'sim.fill'], ['in.admit', 'd2.backoff', 'd2.retry'], ['k.rp.smp', 'k.load']],
+  journey: [[], ['ph.select'], ['in.validate', 'in.admit', 'in.produce'], ['in.kafka', 'tr.assign'], ['tr.apply', 'tr.dedupe', 'ph.pair', 'tr.save'], ['tr.flush', 'lake.schema', 'cat.upsert'], ['api.flow', 'api.why'], ['led.apply', 'led.reconcile']],
   k8s: [['k.ing'], ['k.ing.init', 'k.trig'], ['k.trig', 'k.ing'], ['k.ing.svc', 'k.rp.svc', 'k.rp.sts'], ['lab.crikill', 'k.ing'], ['k.argo', 'k.kust', 'just.push']],
 };
 
@@ -2457,7 +2458,117 @@ async function renderCode(el, keys, sel, pinned) {
       } },
   ];
 
+  // ---- "Journey of one event": event_id 40, followed through every hop. All values are real
+  // (read back from the file, the topic and the lake on 31 Dec 2026).
+  const J_HOPS = [['ROOT file', '--file'], ['detector-sim', '--sim'], ['ingest', '--ingest'], ['Redpanda', '--kafka'],
+                  ['trigger', '--trigger'], ['MinIO + catalog', '--lake'], ['query API', '--ingest'], ['ledger', '--ledger']];
+  function jStrip(active, T) {
+    const x0 = 20, w = 132, gap = 13;
+    J_HOPS.forEach(([name, col], i) => {
+      const x = x0 + i * (w + gap), on = i === active;
+      rr(x, 8, w, 34, 8, on ? soft(col, 55) : soft(col, 14), on ? C(col) : null, 2);
+      tx(name, x + w / 2, 30, C('--text'), 11, on ? 800 : 600);
+      if (i < J_HOPS.length - 1 && i !== 6) arrow(x + w + 1, 25, x + w + gap - 1, 25, C('--text-3'));
+    });
+    if (active >= 0) { const x = x0 + active * (w + gap) + w / 2, b = 4 * Math.sin(T * 4); tri(x, 50 + b, C(J_HOPS[active][1])); }
+  }
+  function jCard(x, y, w, title, lines, col) {
+    rr(x, y, w, 26 + lines.length * 19, 10, C('--surface-2'), C(col), 1.5);
+    tx(title, x + 12, y + 18, C(col), 11, 800, 'left');
+    lines.forEach((l, i) => tx(l, x + 12, y + 40 + i * 19, C('--text'), 11, 600, 'left'));
+  }
+  const stepJ = [
+    { title: '0 · The whole trip at a glance',
+      text: ['We follow <b>one real collision</b>, event_id <b>40</b>, from the CMS file to the plot on your screen. Two muons of ~13.7 GeV, opposite charges: a pair the trigger will keep.',
+             'The main line: <b>file → sim → ingest → Redpanda → trigger → lake → API</b>. The <b>ledger</b> reads Redpanda on its own, to check nothing was lost or doubled.',
+             'Each slide: what the event looks like at that hop, what happens to it there, and what can go wrong (with the number that would show it).',
+             'Use ← → to step through. Hover the code buttons under each slide for the code doing that hop.'],
+      draw(t) {
+        const T = (t || 0) % 9, hop = Math.max(0, Math.min(7, Math.floor(T) || 0));
+        jStrip(hop, t);
+        const shapes = ['ROOT entry 40 (columns)', 'JSON text, 330 bytes', 'HTTP POST → 202', 'record: key, value, partition 0, offset 11', 'mass 38.27 GeV → bin 2128', 'row in part-00000000.parquet + catalog row 0', 'part of the histogram JSON', 'id 40: 1 copy, counted ✓'];
+        tx('event 40 is now:', 600, 120, C('--text-2'), 13, 700);
+        tx(shapes[hop], 600, 160, C(J_HOPS[hop][1]), 20, 800);
+        status('the same collision, a different shape at every hop');
+      } },
+    { title: '1 · detector-sim: a row in a ROOT file becomes a JSON message',
+      text: ['The CMS file is <b>columnar</b>: all muon pt values together, all eta values together… <code>uproot</code> reads entry 40\'s values from each column and the sim builds one JSON message.',
+             '<b>event_id = the entry number</b> (40), so every event has a unique, stable id: replaying the file gives the same ids. That\'s what makes dedupe and the ledger possible.',
+             '<code>sent_at_ns</code> is stamped at the moment of sending: the trigger subtracts it from "now" to measure freshness.',
+             'Goes wrong: the sender crashes or gives up → the id never reaches Kafka → the ledger shows it as <b>LOST before Kafka</b>.'],
+      draw(t) { jStrip(1, t);
+        jCard(40, 80, 520, 'ROOT file, entry 40 (columnar)', ['Muon_pt[40]     = [13.78, 13.65]', 'Muon_eta[40]    = [-1.381, 0.560]', 'Muon_phi[40]    = [2.614, -1.751]', 'Muon_charge[40] = [-1, +1]'], '--file');
+        arrow(570, 150, 625, 150, C('--sim'));
+        jCard(635, 80, 545, 'JSON message (what goes over HTTP)', ['{"v":1, "dataset":"cms2012bc_dimu",', ' "event_id": 40, "sent_at_ns": 1798755539911523496,', ' "muons":[{"pt":13.78,"eta":-1.381,"phi":2.614,"charge":-1},', '          {"pt":13.65,"eta":0.560,"phi":-1.751,"charge":1}]}'], '--sim');
+        status('event_id = entry number: unique, stable, replayable'); } },
+    { title: '2 · ingest: check it, store it, and only then say "accepted"',
+      text: ['<b>Validate</b> (version, dataset, id ≥ 0, sent_at_ns, each muon has pt > 0, |φ| ≤ π, charge ±1). Bad → <b>400</b>, and it never reaches Kafka.',
+             '<b>Admission</b> (T01): at most 256 requests inside. Full → <b>503 + Retry-After</b> at once: not stored, the sender retries later.',
+             '<b>Produce</b> with key <code>cms2012bc_dimu/40</code>, <code>acks=all</code>, idempotent producer, and <b>wait for Redpanda\'s ack</b>. Only then <b>202</b>: the sender may now forget the event.',
+             'Goes wrong: Redpanda slow → requests wait (that\'s what OOM-killed ingest before T01); the reply is lost after storing → the sender retries → a <b>duplicate</b> (harmless: the trigger dedupes by id).'],
+      draw(t) { jStrip(2, t); const T = t % 8;
+        const steps = [['validate', '400 if bad'], ['slot free?', '503 + Retry-After if full'], ['produce, key = cms2012bc_dimu/40', 'wait for the ack (acks=all)'], ['202 Accepted', 'only after the ack']];
+        steps.forEach(([a, b], i) => { const x = 60 + i * 285, on = T > i * 1.6; rr(x, 100, 255, 90, 10, on ? soft('--ingest', 40) : C('--grid'), on ? C('--ingest') : null, 1.5);
+          tx(a, x + 127, 140, C('--text'), 12, 800); tx(b, x + 127, 165, C('--text-2'), 11, 600); if (i < 3) arrow(x + 257, 145, x + 283, 145, C('--ingest')); });
+        status('202 means "it is in Kafka", not "I received it"', T > 6.4 ? '--good' : undefined); } },
+    { title: '3 · Redpanda: the key picks the partition, the log gives it an offset',
+      text: ['The topic <code>raw-events</code> has 3 partitions. The producer hashes the key: <code>cms2012bc_dimu/40</code> → <b>partition 0</b>. Same key, same partition, always: every copy of event 40 lands there.',
+             'The partition is an append-only log: event 40 was appended at <b>offset 11</b> (the 12th message of partition 0). Nothing is removed by reading.',
+             'Readers keep their own position (a <b>consumer group</b>): the trigger and the ledger read the same messages independently, at their own pace. "Lag" = how far behind the end they are.',
+             'Goes wrong: a segment-roll stall (incident 002, T01) makes acks take seconds; a broker restart = 503s for its duration. On this lab broker (dev mode) fsync is off: "acked" means in memory, not on disk.'],
+      draw(t) { jStrip(3, t); const T = t % 10;
+        for (let p = 0; p < 3; p++) { const y = 95 + p * 70; tx('partition ' + p, 110, y + 24, C('--text'), 12, 800, 'right');
+          for (let o = 0; o < 16; o++) { const x = 130 + o * 52, hit = p === 0 && o === 11; rr(x, y, 46, 36, 5, hit ? soft('--warn', 80) : soft('--kafka', 22), hit ? C('--warn') : null, 2); tx(String(o), x + 23, y + 23, C('--text'), 10, hit ? 800 : 600); } }
+        tx('event 40', 130 + 11 * 52 + 23, 88, C('--warn'), 11, 800);
+        const trg = Math.min(15, Math.floor(T * 1.8)), led = Math.min(15, Math.floor(T * 1.4));
+        tri(130 + trg * 52 + 23, 132, C('--trigger')); tx('trigger', 130 + trg * 52 + 23, 152, C('--trigger'), 10, 700);
+        status('hash(key) → partition 0, appended at offset 11; each group reads at its own position'); } },
+    { title: '4 · trigger: dedupe, select, compute the mass, count it',
+      text: ['Reads a batch (up to 5,000 messages or 0.05 s), parses the JSON, then <b>seen[40]?</b> Already seen → skip (a duplicate); otherwise mark it seen.',
+             'Exactly 2 muons, opposite charges → a pair. <b>Invariant mass</b> from the two (pt, η, φ): <b>38.27 GeV</b>. That falls in histogram bin <b>2128</b> (38.268–38.358 GeV), which gets +1.',
+             'The pair also becomes a <b>pending row</b> for the lake (with partition 0, offset 11, and the exact float64 mass).',
+             'Every 5 s a <b>checkpoint</b> saves histogram + seen list + offsets + pending rows in one atomic file. Goes wrong: a crash → restart from the checkpoint, re-read a few seconds, the seen list drops the re-read copies.'],
+      draw(t) { jStrip(4, t); const T = t % 10;
+        jCard(40, 80, 330, 'from Kafka (partition 0, offset 11)', ['key   cms2012bc_dimu/40', 'value {"v":1, ... "event_id":40 ...}'], '--kafka');
+        arrow(380, 115, 420, 115, C('--trigger'));
+        const steps = ['seen[40]? no → mark seen', '2 muons, charges -1 / +1 ✓', 'mass = 38.27 GeV', 'bin 2128 += 1', 'pending row + checkpoint (5 s)'];
+        steps.forEach((s, i) => { const on = T > i * 1.5; tx((on ? '✓ ' : '· ') + s, 440, 95 + i * 24, on ? C('--text') : C('--text-3'), 12, on ? 700 : 500, 'left'); });
+        const hx = 800, hy = 250; for (let i = 0; i < 24; i++) { const h = 20 + 60 * Math.exp(-((i - 12) ** 2) / 30) + (i === 12 && T > 6 ? 14 : 0); rr(hx + i * 15, hy - h, 12, h, 2, i === 12 ? soft('--warn', 85) : soft('--trigger', 40), null); }
+        tx('the live histogram', hx + 180, hy + 20, C('--text-2'), 11, 700);
+        status('a duplicate of event 40 would stop at the first check'); } },
+    { title: '5 · lake: a Parquet row in MinIO, a catalog row in Postgres',
+      text: ['When 100,000 rows are pending (or 60 s pass), at a checkpoint: <b>① PUT</b> <code>part-00000000.parquet</code> to <b>MinIO</b> (event 40 is one of its rows) → <b>② UPSERT</b> catalog row 0 in Postgres → <b>③ checkpoint</b>.',
+             'Event 40\'s row: event_id 40 · partition 0 · offset 11 · mass 38.270995306787896 · pt/η/φ of both muons. Every row can be traced back to its exact Kafka message.',
+             'Why MinIO: the histogram is a <b>summary</b>; the rows are the <b>data</b>. With them you can redo the analysis with new cuts (step 15) without replaying 61.5M events from Kafka, and Kafka doesn\'t have to keep everything forever.',
+             'Goes wrong: crash after ① → an orphan file, invisible (no catalog row), overwritten on restart. MinIO or Postgres down → rows stay pending; past 1M, the trigger pauses reading.'],
+      draw(t) { jStrip(5, t);
+        jCard(40, 80, 560, 'MinIO: s3://tier0/dimuons/part-00000000.parquet (a row)', ['event_id 40 · partition 0 · offset 11', 'mass 38.270995306787896', 'pt1 13.78 · eta1 -1.381 · phi1 2.614', 'pt2 13.65 · eta2 0.560 · phi2 -1.751'], '--lake');
+        jCard(630, 80, 550, 'Postgres: catalog table lake_files, row 0', ['seq 0 · key dimuons/part-00000000.parquet', 'rows, bytes, min/max event_id, min/max mass', 'offsets per partition (where in Kafka)', 'writes 1 (2 = rewritten after a crash)'], '--catalog');
+        status('① PUT the file → ② commit its catalog row → ③ checkpoint: a file exists only once ② commits'); } },
+    { title: '6 · query API: event 40 inside an answer',
+      text: ['<code>GET /histogram?min_pt=10</code>: ask the catalog (the replica) which files are committed → one Redis <b>MGET</b> for each file\'s cached histogram → read only the missing files\' needed columns from MinIO → add up.',
+             'Event 40 passes <code>min_pt=10</code> (both muons ~13.7 GeV), so it\'s one of the counts in bin 2128 of the answer. With <code>min_pt=20</code> it would be filtered out.',
+             'The cache key includes the file\'s <code>writes</code> number: a file rewritten after a crash gets a new key, so stale answers can\'t be served.',
+             'Goes wrong: Redis down → computed from MinIO, slower, same counts; catalog down → 503 (it can\'t know which files exist).'],
+      draw(t) { jStrip(6, t); const T = t % 8;
+        const steps = [['catalog-ro', 'which files? 159'], ['Redis MGET', 'per-file histograms'], ['MinIO', 'misses only: mass, pt1, pt2'], ['sum', 'bin 2128 includes event 40']];
+        steps.forEach(([a, b], i) => { const x = 60 + i * 285, on = T > i * 1.6; rr(x, 110, 255, 80, 10, on ? soft(i === 1 ? '--oha' : i === 0 ? '--catalog' : i === 2 ? '--lake' : '--ingest', 40) : C('--grid'), null);
+          tx(a, x + 127, 145, C('--text'), 12, 800); tx(b, x + 127, 168, C('--text-2'), 11, 600); if (i < 3) arrow(x + 257, 150, x + 283, 150, C('--text-3')); });
+        status('warm answer for 159 files: ~19 ms; cold: ~1.5 s'); } },
+    { title: '7 · ledger: was event 40 lost, or counted twice?',
+      text: ['The ledger is its <b>own consumer group</b>: it reads every message\'s <b>key</b> only (<code>cms2012bc_dimu/40</code> → id 40) and counts copies per id: <code>copies[40] = 1</code>.',
+             'It compares three books: sent (the range you name) · in Kafka (its counts) · counted (the trigger\'s seen list). For id 40: sent ✓, 1 copy ✓, counted ✓.',
+             'And a fourth: written to storage (the lake\'s event_id columns): id 40 is in part-00000000, once ✓.',
+             'Each mismatch points at a hop: 0 copies = lost before Kafka; copies but not counted = lost after Kafka (or the trigger is behind: check "settled").'],
+      draw(t) { jStrip(7, t); const T = t % 8;
+        const books = [['sent (ids 0 … 61,540,412)', 'id 40 ✓'], ['in Kafka (copies per id)', 'copies[40] = 1 ✓'], ['counted (trigger seen list)', 'seen[40] = true ✓'], ['written to storage (lake)', 'once, in part-00000000 ✓']];
+        books.forEach(([a, b], i) => { const y = 80 + i * 55, on = T > 1 + i * 1.3; rr(100, y, 1000, 44, 8, on ? soft('--good', 18) : C('--grid'), C('--border'), 1);
+          tx(a, 130, y + 28, C('--text'), 13, 800, 'left'); if (on) tx(b, 640, y + 28, C('--good'), 13, 800, 'left'); });
+        status('event 40: made it, exactly once, all the way to storage', T > 6 ? '--good' : undefined); } },
+  ];
+
   const DECKS = [
+    {id: 'journey', label: 'Journey of one event', h2: 'Journey of one event (event_id 40, real values)', slides: stepJ},
     {id: 'kafka', label: 'Kafka basics', h2: 'Kafka in 7 slides', slides: kafkaSlides},
     {id: 's8', label: 'Step 8 · trigger', h2: 'Step 8: the live trigger, slowly', slides: step8},
     {id: 's9', label: 'Step 9 · containers', h2: 'Step 9: containers', slides: step9},
