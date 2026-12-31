@@ -96,6 +96,23 @@ with full-jitter backoff honouring `Retry-After`). Same experiment, fresh ids (4
 
 **Round 2**: `-max-inflight 256`, from the capacity table (256 connections: 14.4k/s at p99 38.5 ms,
 inside the SLO). More 503s and retries, but admitted requests stay fast.
+Result (fresh ids 15M, 20M): **0 lost**, 0 restarts, ingest memory ~115 Mi, 69 extra copies (was
+3,147: fewer produce timeouts), accepted p99 **77 ms** in the median minute (was 422), worst 1,271 ms
+(was 5,000), 22 of 37 minutes above 50 ms. Better, still not inside the latency SLO at saturation.
+
+**Where is the ceiling?** 2 ingest replicas, same load (d2 with retries, 400k events per step):
+
+| ingest replicas | connections | accepted/s | accepted p99 |
+|---|---|---|---|
+| 1 | 512 | 14,709 | 36.9 ms |
+| 2 | 512 | 11,926 | 96.3 ms |
+| 2 | 1,024 | 15,148 | 83.4 ms |
+
+A second ingest pod added **no throughput and doubled latency**: twice as many requests waiting on
+the same broker (Little's law: same throughput, more in flight, so each waits longer). The ceiling
+is **Redpanda, running with `--smp=1`**: one Seastar shard (one core) does all produce work for all
+partitions, which also explains why a segment roll stalls everything. Autoscaling ingest here would
+make the SLO worse: the classic mistake of scaling the tier that isn't the bottleneck.
 
 ## Evidence
 | Metric | Before | After |
