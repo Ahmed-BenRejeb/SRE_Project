@@ -34,3 +34,4 @@ gamemaster
 trigger/state/
 docs/img/*.tmp.png
 ingest/ingest
+drills/t01/runs/

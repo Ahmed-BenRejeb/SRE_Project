@@ -132,6 +132,20 @@ saturation (CPU, queueing) before changing it. "Throughput didn't change" after 
 signal that the change wasn't on the critical path. (Open: why d2 tops out at ~15k/s; and why two
 ingest pods doubled latency, since the broker wasn't saturated.)
 
+## Proof run: target set BEFORE it (31 Dec, 21:58)
+6 fills on the ticket's clock (90 s at 48k/s every 600 s, baseline 2k/s), ingest `-max-inflight 256`,
+Redpanda 2 cores, d2 `-retries 30`, fresh `tier0-load` (topic + checkpoints reset), ids 0–16.02M and
+30M–46.02M. Script: `drills/t01/fill.sh 6 600 90 24000 1000 2048`.
+
+**Drain target, computed before the run:** where the backlog waits is the sender (load shedding
+moved it there). Per burst it grows by (48k offered − ~15k accepted) × 90 s ≈ 2.97M events, and
+drains at (15k − 2k baseline) ≈ 13k/s → ≈ 228 s. **Target: each fill's backlog drained ≤ 300 s after
+its burst ends** (fits inside the 510 s of baseline, so fills never pile up). Measured by: the sim's
+lag behind its schedule returning to ~0, and accepted/s falling back to the baseline 2k/s.
+
+Pass criteria (the ticket's "done when"): ledger 0 lost over all 6 fills; senders 0 failed; ingest
+0 restarts; accepted-request p99 < 50 ms; drain ≤ 300 s per fill.
+
 ## Evidence
 | Metric | Before | After |
 |---|---|---|
