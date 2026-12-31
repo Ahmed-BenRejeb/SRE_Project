@@ -114,6 +114,24 @@ is **Redpanda, running with `--smp=1`**: one Seastar shard (one core) does all p
 partitions, which also explains why a segment roll stalls everything. Autoscaling ingest here would
 make the SLO worse: the classic mistake of scaling the tier that isn't the bottleneck.
 
+**Correction (same night): that conclusion was wrong, or at least incomplete.** Tests that each
+removed one candidate, all at ~15k/s:
+
+| change | accepted/s | accepted p99 |
+|---|---|---|
+| Redpanda `--smp=2` (partitions spread over both shards by its core balancer), 512 conns | 15,350 | 28.8 ms |
+| + producer `-linger 5ms` (bigger batches), 512 / 1,024 conns | 15,303 / 15,617 | 28.4 / 35.4 ms |
+| CPU during a run: Redpanda ~0.3 of 2 cores, ingest ~1.45 cores (no limit), d2 ~1.15, sim ~0.4 | | |
+| `oha` GET /stats through the same NodePort | ~40,000 req/s | |
+| `oha` POST /events (one fixed event → one partition) | **26,282/s, all 202** | |
+
+The server side accepts at least 26k/s; the ~15k/s ceiling was mostly **the load generator**
+(sim → pipe → d2), not ingest or Redpanda. The second Redpanda core still helped the tail (p99
+~37 → ~29 ms at the same load). Lesson: confirm the bottleneck by measuring each candidate's
+saturation (CPU, queueing) before changing it. "Throughput didn't change" after a change is the
+signal that the change wasn't on the critical path. (Open: why d2 tops out at ~15k/s; and why two
+ingest pods doubled latency, since the broker wasn't saturated.)
+
 ## Evidence
 | Metric | Before | After |
 |---|---|---|
